@@ -202,6 +202,17 @@ test.describe("阅卷 → 发布成绩 → 学生看到成绩（真实后端）"
     );
     await expect(adminPage.getByRole("heading", { name: "概览" })).toBeVisible();
 
+    // 把卷宗详情接口拖慢 1.5 秒，模拟跑得慢的机器。
+    //
+    // 这一步不是装饰：详情慢的时候，队列里那份**别的**卷宗还停在面板上，
+    // 教师若接着点「领取任务」「打分」，分就打到别人卷上去了，
+    // 自己那份还挂着「待阅」——学生那边看着像「没被阅过」。
+    // 详情慢是这条用例要守住的那条线，不加这个延迟就靠机器快慢碰运气。
+    await adminPage.route("**/api/v1/review-tasks/*", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.continue();
+    });
+
     await adminPage.goto("/admin/review");
     await expect(adminPage.getByText("卷宗队列")).toBeVisible();
 
