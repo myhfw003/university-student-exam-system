@@ -11249,10 +11249,15 @@
           "prompt": {
             "type": "string",
             "nullable": true
+          },
+          "bankId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
           }
         },
         "additionalProperties": false,
-        "description": "生成试题的请求。"
+        "description": "生成试题的请求。\n\nBankId：生成到哪个题库（题库主键）。给了就把生成的题挂到这个题库上，\n候选题队列才看得到它们。"
       },
       "GenerateBlueprintResponse": {
         "type": "object",

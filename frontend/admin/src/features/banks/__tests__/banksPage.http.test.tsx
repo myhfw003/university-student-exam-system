@@ -392,23 +392,28 @@ describe("管理端题库 · HTTP 模式", () => {
     });
 
     // 默认：含子标签 + 任一命中。
-    expect(api.loadQuestions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ includeDescendants: true, matchMode: "any" }),
+    // 候选题队列也调同一个端点（status=draft），所以这里按 status 挑那一次。
+    expect(api.loadQuestions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bankId: "3",
+        includeDescendants: true,
+        matchMode: "any",
+      }),
     );
 
     // 关掉「包含子标签」。
     await user.click(screen.getByRole("checkbox", { name: "包含子标签" }));
     await waitFor(() => {
-      expect(api.loadQuestions).toHaveBeenLastCalledWith(
-        expect.objectContaining({ includeDescendants: false }),
+      expect(api.loadQuestions).toHaveBeenCalledWith(
+        expect.objectContaining({ bankId: "3", includeDescendants: false }),
       );
     });
 
     // 切到「全部命中」。
     await user.click(screen.getByRole("button", { name: "全部命中" }));
     await waitFor(() => {
-      expect(api.loadQuestions).toHaveBeenLastCalledWith(
-        expect.objectContaining({ matchMode: "all" }),
+      expect(api.loadQuestions).toHaveBeenCalledWith(
+        expect.objectContaining({ bankId: "3", matchMode: "all" }),
       );
     });
   });
@@ -570,5 +575,157 @@ describe("管理端题库 · HTTP 模式", () => {
     await waitFor(() => {
       expect(lastToast()).toContain("已取消生成");
     });
+  });
+  it("生成指令按选好的题型、数量、难度与知识点填好", async () => {
+    const user = userEvent.setup();
+    api.loadAiProviders.mockResolvedValue([
+      {
+        name: "minimax",
+        displayName: "MiniMax",
+        configured: true,
+        defaultModel: "MiniMax-M3.1-Flash",
+        models: ["MiniMax-M3.1-Flash"],
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=produce"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "AI 生成" }));
+
+    // 默认文案：题型、数量、难度都在里头。
+    const prompt = screen.getByLabelText("生成指令") as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(prompt.value).toContain("单选题");
+    });
+    expect(prompt.value).toContain("3 道");
+    expect(prompt.value).toContain("基础");
+
+    // 改了数量与题型，默认文案跟着走。
+    await user.clear(screen.getByLabelText("生成数量"));
+    await user.type(screen.getByLabelText("生成数量"), "5");
+    await user.selectOptions(screen.getByLabelText("题型", { selector: "#gen-type" }), "short");
+    await waitFor(() => {
+      expect(prompt.value).toContain("5 道");
+    });
+    expect(prompt.value).toContain("简答题");
+
+    // 选了知识点标签，默认文案里也要带上。
+    await user.click(screen.getByRole("button", { name: "高等数学" }));
+    await waitFor(() => {
+      expect(prompt.value).toContain("高等数学");
+    });
+  });
+
+  it("老师改过出题要求后，默认文案不再覆盖他", async () => {
+    const user = userEvent.setup();
+    api.loadAiProviders.mockResolvedValue([
+      {
+        name: "minimax",
+        displayName: "MiniMax",
+        configured: true,
+        defaultModel: "MiniMax-M3.1-Flash",
+        models: ["MiniMax-M3.1-Flash"],
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=produce"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "AI 生成" }));
+
+    const prompt = screen.getByLabelText("生成指令") as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(prompt.value.length).toBeGreaterThan(0);
+    });
+
+    // 老师自己改写。
+    await user.clear(prompt);
+    await user.type(prompt, "围绕 TCP 出单选题");
+
+    // 改数量：他的原话不能被默认文案顶掉。
+    await user.clear(screen.getByLabelText("生成数量"));
+    await user.type(screen.getByLabelText("生成数量"), "6");
+    await waitFor(() => {
+      expect(prompt.value).toBe("围绕 TCP 出单选题");
+    });
+
+    // 想回到默认文案时，一键重填。
+    await user.click(screen.getByRole("button", { name: "按所选重填" }));
+    await waitFor(() => {
+      expect(prompt.value).toContain("6 道");
+    });
+  });
+
+  it("生成时把目标题库一起发给服务端", async () => {
+    const user = userEvent.setup();
+    api.loadAiProviders.mockResolvedValue([
+      {
+        name: "minimax",
+        displayName: "MiniMax",
+        configured: true,
+        defaultModel: "MiniMax-M3.1-Flash",
+        models: ["MiniMax-M3.1-Flash"],
+      },
+    ]);
+    api.generateAiQuestionsStream.mockImplementation(
+      async (_input: unknown, handlers: { onDone?: (summary: unknown) => void }) => {
+        handlers.onDone?.({
+          requested: 3,
+          succeeded: 1,
+          failed: 0,
+          provider: "minimax",
+          providerName: "MiniMax",
+          model: "MiniMax-M3.1-Flash",
+        });
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=produce"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "AI 生成" }));
+    await user.click(screen.getByRole("button", { name: /生成候选题/ }));
+
+    await waitFor(() => {
+      expect(api.generateAiQuestionsStream).toHaveBeenCalledTimes(1);
+    });
+    // 生成的题要挂到所选题库上：不然候选题队列（按题库筛）里看不见它们。
+    expect(api.generateAiQuestionsStream.mock.calls[0]![0]).toMatchObject({ bankId: "3" });
+  });
+
+  it("候选题队列不按题库筛：导入采纳的题还没挂题库，也要看得见", async () => {
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=candidates"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(api.loadQuestions).toHaveBeenCalled();
+    });
+    // 候选题查询不带题库：按题库筛的话，未挂题库的候选题一个都看不见。
+    const candidateCall = api.loadQuestions.mock.calls.find(
+      (call) => (call[0] as { status?: string } | undefined)?.status === "draft",
+    );
+    expect(candidateCall).toBeDefined();
+    expect((candidateCall![0] as { bankId?: string }).bankId).toBeUndefined();
   });
 });

@@ -291,6 +291,9 @@ AI 生成**不建独立的批次表**：生成的题通过校验后直接成为*
 来源标记 `QuestionSource.Generated`（存储值 `generated`）；生成动作留在审计日志
 （动作码 `ai.generate`，目标类型 `question`）与候选题队列里。生成历史即候选题本身。
 
+请求带 `bankId` 时，生成的题**同时挂到那个题库**（题库的条目），
+这样它也出现在该题库的「题目」清单里。挂题库是题库的写操作，没有该权限就不挂。
+
 生成内容先由 `AiQuestionDraftParser` 从模型原文里取出草稿（容忍思考段、Markdown 代码块、
 对象式选项 `{"A":"…"}`），再翻译成**导入行**交给 `QuestionImportParser`——
 于是模型产的题与老师上传的题受**同一套规则**管。最后由 `QuestionComposer`

@@ -69,6 +69,7 @@ import { DifficultyChip, SourceBadge, StatusBadge, TagChips, TypeBadge } from ".
 import { QuestionEditor } from "../shared/QuestionEditor";
 import { TagPicker } from "../shared/TagPicker";
 import { useCatalogTags } from "../shared/useCatalogTags";
+import { buildAiPromptSuggestion } from "./aiPrompt";
 import {
   IMPORT_FIELDS,
   buildImportRows,
@@ -174,6 +175,8 @@ export function BankWorkbenchPage() {
   // AI 生成是独立权限点：没有就不给入口（而不是给进去再报 403）。
   const roles = useAuth((state) => state.user?.roles);
   const canGenerateAi = hasPermission(roles, "ai:generate");
+  // 把生成的题挂到题库上是题库的写操作：没这个权限就不给选题库。
+  const canWriteBanks = hasPermission(roles, "bank:write");
   // 标签目录：HTTP 模式来自服务端（标签 ID 是数字主键）。
   const { tags } = useCatalogTags();
   const imports = useCatalog((state) => state.imports);
@@ -216,12 +219,15 @@ export function BankWorkbenchPage() {
     enabled: tab === "questions",
   });
   const candidateQuery = useAdminQuestions({
-    bankId,
+    // 候选题队列是**全局**的：导入采纳的题还没挂到任何题库上，
+    // 按题库筛的话它们一个都看不见——老师明明生成了，队列却显示 0 道待审核。
+    bankId: "__all__",
     status: "draft",
     type: "all",
     keyword: "",
     tagIds: [],
-    enabled: tab === "candidates",
+    // 一直取：标签页上的「候选题 N」要随时是准的。
+    enabled: true,
   });
 
   // 批量操作结果（逐条列出成功与失败原因，FR-CAT-04）。
@@ -251,6 +257,8 @@ export function BankWorkbenchPage() {
   const [genType, setGenType] = useState("single");
   const [genCount, setGenCount] = useState(3);
   const [genPrompt, setGenPrompt] = useState("");
+  /** 老师改过出题要求之后，就不再用默认文案覆盖他的原话。 */
+  const [genPromptEdited, setGenPromptEdited] = useState(false);
   const [genTags, setGenTags] = useState<string[]>([]);
   const [batchId, setBatchId] = useState("");
   /** 难度标签（两种模式都有：mock 用本地目录，HTTP 用服务端目录）。 */
@@ -309,6 +317,33 @@ export function BankWorkbenchPage() {
     const preferred = difficultyTags.find((tag) => tag.level === 2) ?? difficultyTags[0];
     if (preferred) setGenDifficultyTagId(preferred.id);
   }, [difficultyTags, genDifficultyTagId]);
+
+  /** 当前选中的知识点标签名（按选择顺序）。 */
+  const genTagNames = useMemo(
+    () =>
+      genTags
+        .map((tagId) => tags.find((tag) => tag.id === tagId)?.name)
+        .filter((name): name is string => Boolean(name)),
+    [genTags, tags],
+  );
+
+  /** 按当前选好的题型、数量、难度与知识点拼出来的默认出题指令。 */
+  const genPromptSuggestion = useMemo(
+    () =>
+      buildAiPromptSuggestion({
+        type: genType,
+        count: genCount,
+        difficulty: difficultyTags.find((tag) => tag.id === genDifficultyTagId)?.name ?? "",
+        tagNames: genTagNames,
+      }),
+    [genType, genCount, difficultyTags, genDifficultyTagId, genTagNames],
+  );
+
+  // 老师没改过就跟着选好的内容走；改过就留着老师的原话。
+  useEffect(() => {
+    if (genPromptEdited) return;
+    setGenPrompt(genPromptSuggestion);
+  }, [genPromptSuggestion, genPromptEdited]);
 
   /** 当前选中的供应商。 */
   const currentProvider = useMemo(
@@ -595,6 +630,10 @@ export function BankWorkbenchPage() {
             difficultyTagId: genDifficultyTagId,
             tagIds: genTags,
             prompt: genPrompt,
+            // 生成到哪个题库：题的归属要按老师选的来，
+            // 否则生成的题不在任何题库里，候选题队列里看不见。
+            // 挂题库是写操作，没有该权限就不挂（这个键干脆不出现）。
+            ...(canWriteBanks && targetBank ? { bankId: targetBank } : {}),
           },
           {
             onQuestion: push,
@@ -807,7 +846,7 @@ export function BankWorkbenchPage() {
 
   const tabs: Array<{ value: WorkbenchTab; label: string; badge?: number }> = [
     { value: "questions", label: "题目", badge: stats.total },
-    { value: "candidates", label: "候选题", badge: stats.draft },
+    { value: "candidates", label: "候选题", badge: candidateQuery.total },
     { value: "produce", label: "内容生产" },
   ];
 
@@ -841,7 +880,9 @@ export function BankWorkbenchPage() {
 
       <div className="stat-row" style={{ marginBottom: "var(--sp-4)" }}>
         <Stat label="已发布" value={stats.published} unit="道" hint="可被组卷引用" />
-        <Stat label="草稿候选题" value={stats.draft} unit="道" hint="待审核发布" />
+        {/* 候选题是全局的（导入采纳的题还没挂到任何题库上）：
+            这里跟候选题队列用同一个数，别一个说 0 一个说 10。 */}
+        <Stat label="草稿候选题" value={candidateQuery.total} unit="道" hint="待审核发布" />
         <Stat label="已停用" value={stats.disabled} unit="道" hint="可恢复为已发布" />
         <Stat label="客观题分值" value={stats.objective} unit="分" hint="单选 / 多选 / 判断" />
         <Stat label="主观题分值" value={stats.subjective} unit="分" hint="简答 / 综合操作" />
@@ -1012,7 +1053,7 @@ export function BankWorkbenchPage() {
         <section className="card">
           <div className="card-head">
             <h2 className="card-title">候选题队列</h2>
-            <span className="text-sm text-3">共 {candidateAll.length} 道待审核</span>
+            <span className="text-sm text-3">共 {candidateQuery.total} 道待审核</span>
           </div>
           <div className="card-body">
             <div className="row" style={{ marginBottom: "var(--sp-3)" }}>
@@ -1407,9 +1448,24 @@ export function BankWorkbenchPage() {
                         value={genPrompt}
                         maxLength={AI_PROMPT_MAX_LENGTH}
                         placeholder="例如 围绕 TCP 三次握手与四次挥手生成单选题"
-                        onChange={(event) => setGenPrompt(event.target.value)}
+                        onChange={(event) => {
+                          setGenPrompt(event.target.value);
+                          setGenPromptEdited(true);
+                        }}
                       />
                     </Field>
+                    {genPromptEdited ? (
+                      <div className="field-hint">
+                        你改过出题要求，默认文案就不再覆盖它了。
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setGenPromptEdited(false)}
+                        >
+                          按所选重填
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
@@ -1421,7 +1477,7 @@ export function BankWorkbenchPage() {
                     再从题库清单里把它挂到题库下。
                   </div>
                 ) : null}
-                {remote && produceMode === "import" ? null : (
+                {remote && produceMode === "import" ? null : produceMode === "gen" && !canWriteBanks ? null : (
                 <Field label={produceMode === "import" ? "导入到题库" : "生成到题库"} htmlFor="imp-bank">
                   <SelectInput
                     id="imp-bank"

@@ -332,6 +332,65 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 生成到指定题库的题会挂到那个题库上()
+    {
+        await LoginAsync();
+
+        // 题库：生成的题要挂上去。
+        // 不挂的话，候选题队列（按题库筛）里一个都看不见它们——
+        // 老师明明生成了，队列却显示 0 道待审核。
+        long bankId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var bank = QuestionBank.Create(
+                "生成测试题库",
+                "AI 生成的题落在这里",
+                DateTimeOffset.UtcNow);
+            await db.QuestionBanks.AddAsync(bank);
+            await db.SaveChangesAsync();
+            bankId = bank.Id;
+        }
+
+        _factory.AiProvider.Content = """
+            [{"stem":"TCP 建立连接时采用三次握手，其主要目的是：","type":"single","options":{"A":"提高可靠性","B":"确认双方的收发能力"},"answer":"B"}]
+            """;
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/ai/generations/stream")
+        {
+            Content = JsonContent.Create(new
+            {
+                provider = "stub",
+                model = "stub-model",
+                count = 1,
+                type = "single",
+                difficultyTagId = _difficultyTagId,
+                tagIds = new[] { _knowledgeTagId },
+                prompt = "围绕 TCP 出单选题",
+                bankId,
+            }),
+        };
+
+        var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+
+        using var checkScope = _factory.Services.CreateScope();
+        var checkDb = checkScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var question = await checkDb.Questions.FirstAsync(q => q.Source == QuestionSource.Generated);
+        var loadedBank = await checkDb.QuestionBanks
+            .Include(b => b.Items)
+            .FirstAsync(b => b.Id == bankId);
+
+        // 题挂在题库上了。
+        loadedBank.QuestionIds.ShouldContain(question.Id);
+
+        // 题库里的题目列表（候选题队列就是按它筛的）能查到这个题。
+        var listed = await _client.GetAsync($"/api/v1/questions?bankId={bankId}&status=draft");
+        var list = await listed.Content.ReadFromJsonAsync<JsonElement>();
+        list.GetProperty("total").GetInt32().ShouldBe(1);
+    }
+
+    [Fact]
     public async Task 流式生成_参数不合法按同一套规则拒绝()
     {
         await LoginAsync();
@@ -417,6 +476,7 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
             PermissionCatalog.QuestionRead,
             PermissionCatalog.QuestionWrite,
             PermissionCatalog.TagRead,
+            PermissionCatalog.BankWrite,
         ];
 
         foreach (var code in codes)

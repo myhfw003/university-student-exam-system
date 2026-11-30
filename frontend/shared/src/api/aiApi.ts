@@ -167,6 +167,8 @@ export async function generateAiQuestions(
     difficultyTagId: string;
     tagIds: string[];
     prompt: string;
+    /** 生成到哪个题库（题库主键）；为空就不挂题库。 */
+    bankId?: string;
   },
   client: AiClient = httpClient,
 ): Promise<AiGenerationResult> {
@@ -182,6 +184,8 @@ export async function generateAiQuestions(
       difficultyTagId: Number(input.difficultyTagId),
       tagIds: input.tagIds.map(Number),
       prompt: input.prompt,
+      // 题库主键是数字：前端内部一律用字符串 ID，发出前转成数字。
+      ...(input.bankId ? { bankId: Number(input.bankId) } : {}),
     },
     // 模型调用要几十秒，不能用默认的 15 秒超时。
     { timeoutMs: AI_GENERATION_TIMEOUT_MS },
@@ -342,6 +346,8 @@ export async function generateAiQuestionsStream(
     difficultyTagId: string;
     tagIds: string[];
     prompt: string;
+    /** 生成到哪个题库（题库主键）；为空就不挂题库。 */
+    bankId?: string;
   },
   handlers: AiGenerationStreamHandlers,
   signal?: AbortSignal,
@@ -378,6 +384,8 @@ export async function generateAiQuestionsStream(
         difficultyTagId: Number(input.difficultyTagId),
         tagIds: input.tagIds.map(Number),
         prompt: input.prompt,
+        // 题库主键是数字：前端内部一律用字符串 ID，发出前转成数字。
+        ...(input.bankId ? { bankId: Number(input.bankId) } : {}),
       }),
       signal: controller.signal,
     });

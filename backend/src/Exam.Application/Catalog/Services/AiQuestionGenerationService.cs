@@ -3,6 +3,7 @@ using Exam.Application.Catalog.Contracts;
 using Exam.Application.Common.Exceptions;
 using Exam.Application.Common.Interfaces;
 using Exam.Domain.Catalog;
+using Exam.Domain.Identity;
 using Microsoft.Extensions.Logging;
 using Exam.Domain.SharedKernel.Abstractions;
 using Exam.Domain.SharedKernel.Exceptions;
@@ -25,6 +26,7 @@ public sealed class AiQuestionGenerationService
 {
     private readonly IEnumerable<IQuestionGenerationProvider> _providers;
     private readonly IQuestionRepository _questions;
+    private readonly IQuestionBankRepository _banks;
     private readonly ITagRepository _tags;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IAuditRecorder _audit;
@@ -35,6 +37,7 @@ public sealed class AiQuestionGenerationService
     public AiQuestionGenerationService(
         IEnumerable<IQuestionGenerationProvider> providers,
         IQuestionRepository questions,
+        IQuestionBankRepository banks,
         ITagRepository tags,
         IUnitOfWork unitOfWork,
         IAuditRecorder audit,
@@ -44,6 +47,7 @@ public sealed class AiQuestionGenerationService
     {
         _providers = providers;
         _questions = questions;
+        _banks = banks;
         _tags = tags;
         _unitOfWork = unitOfWork;
         _audit = audit;
@@ -68,6 +72,22 @@ public sealed class AiQuestionGenerationService
         if (difficulty is null || difficulty.Group != TagGroup.Difficulty)
         {
             throw new BusinessRuleException("难度标签不存在或不是难度维度，请重新选择。");
+        }
+
+        // 生成到哪个题库：题要挂上去，候选题队列（按题库筛）才看得到。
+        // 不挂的话，老师明明生成了，队列里却是 0 道待审核。
+        QuestionBank? bank = null;
+        if (parameters.BankId is { } targetBankId)
+        {
+            // 挂题库是题库的写操作：没有这个权限就别挂，
+            // 别让「能出题」变成「能改题库」。
+            if (!_currentUser.HasPermission(PermissionCatalog.BankWrite))
+            {
+                throw new ForbiddenException("没有题库写权限，不能把生成的题挂到题库上。");
+            }
+
+            bank = await _banks.GetByIdAsync(targetBankId, cancellationToken)
+                ?? throw new NotFoundException("题库不存在。");
         }
 
         var knowledgePoints = await ResolveKnowledgePointsAsync(
@@ -102,6 +122,7 @@ public sealed class AiQuestionGenerationService
                         ++index,
                         difficulty.Id,
                         parameters.TagIds,
+                        bank,
                         now,
                         cancellationToken);
 
@@ -128,6 +149,7 @@ public sealed class AiQuestionGenerationService
                     ++index,
                     difficulty.Id,
                     parameters.TagIds,
+                    bank,
                     now,
                     cancellationToken);
 
@@ -194,6 +216,7 @@ public sealed class AiQuestionGenerationService
         int index,
         long difficultyTagId,
         IReadOnlyList<long> tagIds,
+        QuestionBank? bank,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -255,6 +278,16 @@ public sealed class AiQuestionGenerationService
 
         await _questions.AddAsync(question, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        // 挂到目标题库上：题目主键是入库后才有的，所以得先存再挂。
+        // 每道题都单独挂一次：一道题落库就能在候选题队列里看见，
+        // 不用等整批生成完。
+        if (bank is not null)
+        {
+            bank.AddQuestion(question.Id, now, _currentUser.UserId);
+            _banks.Update(bank);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
 
         return (
             new AiQuestionReadyEvent(

@@ -28,7 +28,9 @@ public sealed record GenerateAiQuestionsCommand(
     string Type,
     long DifficultyTagId,
     IReadOnlyList<long> TagIds,
-    string Prompt)
+    string Prompt,
+    // 生成到哪个题库（题库主键）；为空就不挂题库。
+    long? BankId)
     : IAppCommand<AiGenerationResultDto>, IAuthorizableRequest
 {
     public IReadOnlyCollection<string> RequiredPermissions { get; init; } = [PermissionCatalog.AiGenerate];
@@ -94,7 +96,8 @@ public sealed class GenerateAiQuestionsHandler : IRequestHandler<GenerateAiQuest
             type,
             request.DifficultyTagId,
             request.TagIds ?? [],
-            request.Prompt);
+            request.Prompt,
+            request.BankId);
 
         var items = new List<AiGenerationItemDto>();
         AiGenerationCompletedEvent? completed = null;

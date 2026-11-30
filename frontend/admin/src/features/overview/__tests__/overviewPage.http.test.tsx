@@ -79,9 +79,13 @@ describe("管理端概览 · HTTP 模式", () => {
     });
 
     // 题目总数 42（四个状态分别取总数）。
+    // 数字是数据回来之后才渲染的：只等「请求发出去了」不够，
+    // 并行跑的时候这一步偶尔赶在渲染之前，断言就成了假的失败。
     const stats = screen.getByText("题目总数").closest("div")?.parentElement;
     expect(stats).toBeTruthy();
-    expect(within(stats as HTMLElement).getByText("42")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(stats as HTMLElement).getByText("42")).toBeInTheDocument();
+    });
     expect(within(stats as HTMLElement).getByText(/覆盖 1 个题库/)).toBeInTheDocument();
 
     // 待阅卷 3 份。

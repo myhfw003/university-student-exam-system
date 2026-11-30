@@ -91,7 +91,8 @@ public sealed class AiGenerationsController : ControllerBase
                 request.Type,
                 request.DifficultyTagId,
                 request.TagIds ?? [],
-                request.Prompt),
+                request.Prompt,
+                request.BankId),
             cancellationToken);
 
     /// <summary>
@@ -149,7 +150,8 @@ public sealed class AiGenerationsController : ControllerBase
             type,
             request.DifficultyTagId,
             request.TagIds ?? [],
-            request.Prompt);
+            request.Prompt,
+            request.BankId);
 
         Response.ContentType = "text/event-stream; charset=utf-8";
         Response.Headers.CacheControl = "no-cache";
@@ -226,7 +228,13 @@ public sealed class AiGenerationsController : ControllerBase
     };
 }
 
-/// <summary>生成试题的请求。</summary>
+/// <summary>
+/// 生成试题的请求。
+/// <para>
+/// <paramref name="BankId"/>：生成到哪个题库（题库主键）。给了就把生成的题挂到这个题库上，
+/// 候选题队列才看得到它们。
+/// </para>
+/// </summary>
 public sealed record GenerateAiQuestionsRequest(
     string Provider,
     string? Model,
@@ -234,4 +242,5 @@ public sealed record GenerateAiQuestionsRequest(
     string Type,
     long DifficultyTagId,
     IReadOnlyList<long>? TagIds,
-    string Prompt);
+    string Prompt,
+    long? BankId);
