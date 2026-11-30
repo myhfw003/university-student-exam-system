@@ -126,6 +126,13 @@ jobs:
         # 而界面上的上限与提示语对不上，老师既不知道被哪儿拒了、也不知道能填几。
         # 两边的单测各测各的常量，全绿，合起来却不一致，所以要有这道守卫。
         run: python3 ../scripts/check-ai-generation-limits.py
+      - name: 校验错误字段名词表前后端一致
+        # 服务端报校验失败时，字段名放在 ProblemDetails 的 `errors` 里（键是
+        # C# 属性名）。前端要把它翻成中文给用户看，翻的是一张前后端共用的词表。
+        # 两边对不上时后果是静默的：某个字段没有中文标签，前端就把英文的
+        # `DifficultyTagId` 之类直接甩给老师看；而界面上的提示又只说
+        # 「请求参数校验失败」，看不出是哪个字段，等于没提示。
+        run: python3 ../scripts/check-validation-field-labels.py
 
   monitoring:
     name: 监控配置校验
