@@ -18,7 +18,7 @@ import {
   AI_MAX_COUNT,
   AI_MAX_TAGS,
   AI_PROMPT_MAX_LENGTH,
-  describeValidationErrors,
+  describeAiValidationErrors,
   generateAiQuestions,
   loadAiProviders,
   parseSseBlock,
@@ -196,17 +196,17 @@ describe("parseSseBlock · 解析一段 SSE", () => {
   });
 });
 
-describe("describeValidationErrors · 把字段级错误翻成人话", () => {
+describe("describeAiValidationErrors · 把字段级错误翻成人话", () => {
   // 2026-11-26 公测机上老师点「生成候选题」收到 400，界面上只有一句
   // 「请求参数校验失败」——既不知道是数量超了还是标签选多了，排查只能靠猜。
   it("把字段名翻成中文并带上原因", () => {
-    const message = describeValidationErrors({ Count: ["一次最多生成 10 道题。"] });
+    const message = describeAiValidationErrors({ Count: ["一次最多生成 10 道题。"] });
 
     expect(message).toBe("生成数量：一次最多生成 10 道题。");
   });
 
   it("多个字段用分号隔开", () => {
-    const message = describeValidationErrors({
+    const message = describeAiValidationErrors({
       Prompt: ["出题要求过长。"],
       TagIds: ["知识点标签不能超过 5 个。"],
     });
@@ -215,18 +215,18 @@ describe("describeValidationErrors · 把字段级错误翻成人话", () => {
   });
 
   it("同一个字段有多条原因时用顿号隔开", () => {
-    const message = describeValidationErrors({ Prompt: ["请填写出题要求。", "出题要求过长。"] });
+    const message = describeAiValidationErrors({ Prompt: ["请填写出题要求。", "出题要求过长。"] });
 
     expect(message).toBe("出题要求：请填写出题要求。、出题要求过长。");
   });
 
   it("没有字段级错误时不编一句话", () => {
-    expect(describeValidationErrors(undefined)).toBeUndefined();
-    expect(describeValidationErrors({})).toBeUndefined();
+    expect(describeAiValidationErrors(undefined)).toBeUndefined();
+    expect(describeAiValidationErrors({})).toBeUndefined();
   });
 
   it("认不出的字段名原样带出来，不吞掉", () => {
-    const message = describeValidationErrors({ SomethingNew: ["出了点问题。"] });
+    const message = describeAiValidationErrors({ SomethingNew: ["出了点问题。"] });
 
     expect(message).toBe("SomethingNew：出了点问题。");
   });

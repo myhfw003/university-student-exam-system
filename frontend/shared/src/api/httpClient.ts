@@ -10,6 +10,7 @@
 
 import {
   NETWORK_ERROR_MESSAGE,
+  describeValidationErrors,
   normalizeProblem,
   parseProblemDetails,
   type NormalizedProblem,
@@ -213,7 +214,10 @@ export function createHttpClient(config: HttpClientConfig = {}) {
 
     if (!response.ok) {
       const problem = await parseProblemDetails(response);
-      throw new HttpError(normalizeProblem(problem));
+      const normalized = normalizeProblem(problem);
+      // 字段级校验错误比「请求参数校验失败」有用得多：用户能看出是哪个字段错了。
+      const detail = describeValidationErrors(normalized.errors);
+      throw new HttpError(detail ? { ...normalized, message: detail } : normalized);
     }
 
     if (response.status === 204) return undefined as T;

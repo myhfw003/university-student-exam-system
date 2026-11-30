@@ -12,12 +12,14 @@ export {
   ERROR_MESSAGE_MAP,
   NETWORK_ERROR_MESSAGE,
   STATUS_MESSAGE_MAP,
+  describeValidationErrors,
   messageForErrorCode,
   normalizeProblem,
   parseProblemDetails,
   type NormalizedProblem,
   type ProblemDetails,
 } from "./problemDetails";
+export { VALIDATION_FIELD_LABELS } from "./validationFields";
 export {
   clearTokens,
   getAccessToken,
@@ -199,7 +201,7 @@ export {
   AI_MAX_COUNT,
   AI_MAX_TAGS,
   AI_PROMPT_MAX_LENGTH,
-  describeValidationErrors,
+  describeAiValidationErrors,
   generateAiQuestions,
   generateAiQuestionsStream,
   loadAiProviders,

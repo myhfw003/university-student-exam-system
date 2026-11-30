@@ -7,7 +7,7 @@
    ========================================================================== */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHttpClient } from "../httpClient";
+import { createHttpClient, HttpError } from "../httpClient";
 
 /** 抓下来的请求地址。 */
 function captureUrl(): { urls: string[] } {
@@ -57,5 +57,79 @@ describe("httpClient · 查询参数", () => {
     await client.get("/questions", { query: { tagIds: [], keyword: undefined, bankId: null } });
 
     expect(urls[0]).toBe("/api/v1/questions");
+  });
+});
+
+describe("httpClient · 校验失败时说清是哪个字段错了", () => {
+  // 2026-11-26 公测机上老师点「生成候选题」收到 400，界面上只有一句
+  // 「请求参数校验失败」——既不知道是数量超了还是标签选多了，排查只能靠猜。
+  // AI 那一屏后来单独处理了，别的接口却还落在这句笼统的话上：
+  // 服务端明明在 `errors` 里说了是哪个字段、为什么，全被丢掉了。
+  function stubFailure(body: unknown): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(body), {
+            status: 400,
+            headers: { "Content-Type": "application/problem+json" },
+          }),
+      ),
+    );
+  }
+
+  async function failureMessage(body: unknown): Promise<string> {
+    stubFailure(body);
+    const client = createHttpClient({ baseUrl: "/api/v1", getAuthToken: () => null });
+
+    const error = await client.post("/auth/login", {}).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(HttpError);
+    return (error as HttpError).message;
+  }
+
+  it("把字段级错误翻成中文", async () => {
+    const message = await failureMessage({
+      title: "请求参数校验失败。",
+      status: 400,
+      errorCode: 20001,
+      errors: { Password: ["请输入密码。"] },
+    });
+
+    expect(message).toBe("密码：请输入密码。");
+  });
+
+  it("没有字段级错误时才用错误码的说法", async () => {
+    const message = await failureMessage({
+      title: "请求参数校验失败。",
+      status: 400,
+      errorCode: 20001,
+    });
+
+    expect(message).toBe("请求参数校验失败");
+  });
+
+  it("认不出的字段名原样带出来，不吞掉", async () => {
+    const message = await failureMessage({
+      status: 400,
+      errorCode: 20001,
+      errors: { SomethingNew: ["出了点问题。"] },
+    });
+
+    expect(message).toBe("SomethingNew：出了点问题。");
+  });
+
+  it("字段级错误里的原始信息仍然留在错误对象上", async () => {
+    stubFailure({
+      status: 400,
+      errorCode: 20001,
+      errors: { Password: ["请输入密码。"] },
+    });
+    const client = createHttpClient({ baseUrl: "/api/v1", getAuthToken: () => null });
+
+    const error = (await client.post("/auth/login", {}).catch((caught: unknown) => caught)) as HttpError;
+
+    expect(error.problem.errors).toEqual({ Password: ["请输入密码。"] });
+    expect(error.problem.errorCode).toBe(20001);
   });
 });

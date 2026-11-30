@@ -14,7 +14,7 @@
 
 import { ENDPOINTS } from "./endpoints";
 import { HttpError, httpClient } from "./httpClient";
-import { normalizeProblem } from "./problemDetails";
+import { describeValidationErrors, normalizeProblem } from "./problemDetails";
 import { apiBaseUrl } from "./dataSource";
 import { getAccessToken } from "./tokenStore";
 
@@ -49,42 +49,29 @@ function num(value: unknown, fallback = 0): number {
 }
 
 /**
- * 校验失败时字段名 → 中文说明。
+ * AI 这一屏的字段名比共享词表更精确：那里的「标签」指的就是知识点标签。
+ *
  * <para>
- * 服务端回的是字段名（前后端共用的契约），直接甩给老师看是英文的，
- * 等于没提示。这里翻成中文。
+ * 共享词表（`validationFields.ts`）是前后端共用的，标签在别的屏里指的是
+ * 用户的标签，所以这一屏只覆盖这一个字段，其余走共享词表。
  * </para>
  */
-const AI_FIELD_LABELS: Record<string, string> = {
-  Provider: "AI 供应商",
-  Model: "模型",
-  Count: "生成数量",
-  Type: "题型",
-  DifficultyTagId: "难度",
+const AI_FIELD_LABEL_OVERRIDES: Record<string, string> = {
   TagIds: "知识点标签",
-  Prompt: "出题要求",
 };
 
 /**
- * 把字段级校验错误拼成一句人话。
+ * 把 AI 生成请求的字段级校验错误拼成一句人话。
+ *
  * <p>
  * 只说「请求参数校验失败」，用户不知道是哪儿错了——出题要求写太长？
  * 标签选多了？都看不出来。
  * </p>
  */
-export function describeValidationErrors(
+export function describeAiValidationErrors(
   errors: Record<string, string[]> | undefined,
 ): string | undefined {
-  if (!errors) return undefined;
-
-  const parts = Object.entries(errors)
-    .map(([field, messages]) => {
-      const label = AI_FIELD_LABELS[field] ?? field;
-      return `${label}：${messages.join("、")}`;
-    })
-    .filter((part) => part.length > 0);
-
-  return parts.length > 0 ? parts.join("；") : undefined;
+  return describeValidationErrors(errors, AI_FIELD_LABEL_OVERRIDES);
 }
 
 /** 可用的供应商。 */
@@ -393,7 +380,7 @@ export async function generateAiQuestionsStream(
     if (!response.ok || !response.body) {
       const problem = await response.json().catch(() => null);
       const normalized = normalizeProblem(problem);
-      const detail = describeValidationErrors(normalized.errors);
+      const detail = describeAiValidationErrors(normalized.errors);
       throw new HttpError(detail ? { ...normalized, message: detail } : normalized);
     }
 

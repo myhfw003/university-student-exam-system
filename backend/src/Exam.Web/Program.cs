@@ -117,7 +117,15 @@ builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddScoped<IRequestContext, HttpRequestContext>();
 
 // ---------------------------------------------------------------- 控制器
-builder.Services.AddControllers();
+builder.Services
+    .AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // 模型绑定失败（缺必填字段、类型不对）默认走 ASP.NET Core 的自动 400：
+        // 英文的 ValidationProblemDetails，没有 errorCode 也没有 traceId，
+        // 跟本服务的错误契约（05-api.md §1.2）对不上。改成走统一出口。
+        options.InvalidModelStateResponseFactory = ModelStateProblemFactory.Create;
+    });
 
 // ---------------------------------------------------------------- 实时通道（SignalR）
 // 多实例部署时靠 Redis Backplane 广播，客户端不必连到同一台机器。

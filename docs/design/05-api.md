@@ -39,6 +39,14 @@ RFC 7807 ProblemDetails。
 | `traceId` | 链路追踪 ID，同时写入日志，用户报障时提供 |
 | `errors` | 字段级校验错误（可选） |
 
+**所有**错误响应都长这样，包括模型绑定失败（缺必填字段、类型不对）——
+那一类原本走 ASP.NET Core 的自动 400，会返回英文的 `ValidationProblemDetails`、
+既没有 `errorCode` 也没有 `traceId`；现在统一走同一个出口。
+
+字段名是 C# 属性名（`Code`、`Count`），前端按
+`frontend/shared/src/api/validationFields.ts` 的共享词表翻成中文，
+`scripts/check-validation-field-labels.py` 盯着两边对齐。
+
 ### 1.3 分页
 
 请求参数：`?page=1&size=20&sortBy=updatedAt&sortDir=desc`

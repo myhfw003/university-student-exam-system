@@ -4,6 +4,8 @@
    错误文案集中在此表，组件内不散落文案。
    ========================================================================== */
 
+import { VALIDATION_FIELD_LABELS } from "./validationFields";
+
 /** RFC 7807 ProblemDetails 响应体。 */
 export interface ProblemDetails {
   type?: string;
@@ -126,4 +128,41 @@ export async function parseProblemDetails(response: Response): Promise<ProblemDe
   } catch {
     return null;
   }
+}
+
+/**
+ * 把字段级校验错误拼成一句人话。
+ *
+ * <p>
+ * 只说「请求参数校验失败」，用户不知道是哪儿错了——数量填超了？
+ * 标签选多了？都看不出来。服务端在 ProblemDetails 的 `errors` 里给了
+ * 字段名与具体原因，这里翻成中文再给出去。
+ * </p>
+ *
+ * @param errors    服务端的字段级错误（字段名 → 原因列表）
+ * @param overrides 个别屏的字段名更精确时的覆盖（如 AI 那一屏的「知识点标签」）
+ */
+export function describeValidationErrors(
+  errors: Record<string, string[]> | undefined,
+  overrides: Readonly<Record<string, string>> = {},
+): string | undefined {
+  if (!errors) return undefined;
+
+  const labels = { ...VALIDATION_FIELD_LABELS };
+  for (const [field, label] of Object.entries(overrides)) {
+    // 空文案不算覆盖：否则界面上会出现「：请输入密码。」这种半截话。
+    if (label.trim()) labels[field] = label;
+  }
+
+  const parts = Object.entries(errors)
+    .map(([field, messages]) => {
+      // 认不出的字段名原样带出来，不吞掉——总比「请求参数校验失败」强。
+      const label = labels[field]?.trim() || field;
+      const reasons = (Array.isArray(messages) ? messages : []).filter(Boolean).join("、");
+      if (!reasons) return "";
+      return `${label}：${reasons}`;
+    })
+    .filter((part) => part.length > 0);
+
+  return parts.length > 0 ? parts.join("；") : undefined;
 }

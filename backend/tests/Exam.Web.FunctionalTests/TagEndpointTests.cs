@@ -143,6 +143,30 @@ public sealed class TagEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 缺必填字段_返回400并按契约带错误码与中文字段错误()
+    {
+        // 模型绑定失败（缺 code / group）原本走 ASP.NET Core 的自动 400：
+        // 英文的 ValidationProblemDetails，既没有 errorCode 也没有 traceId，
+        // 跟 05-api.md §1.2 的错误契约对不上，界面上只能显示一句英文。
+        var token = await LoginAsync(AdminUsername, AdminPassword);
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var response = await _client.PostAsJsonAsync(
+            "/api/v1/tags",
+            new { name = "缺字段的标签" });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("errorCode").GetInt32().ShouldBe(20001);
+        problem.GetProperty("traceId").GetString().ShouldNotBeNullOrWhiteSpace();
+
+        var errors = problem.GetProperty("errors");
+        errors.GetProperty("Code")[0].GetString().ShouldBe("不能为空。");
+        errors.GetProperty("Group")[0].GetString().ShouldBe("不能为空。");
+    }
+
+    [Fact]
     public async Task 难度标签缺少等级_返回422并带错误码()
     {
         var token = await LoginAsync(AdminUsername, AdminPassword);
