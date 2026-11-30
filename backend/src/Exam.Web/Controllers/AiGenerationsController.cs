@@ -7,6 +7,8 @@ using Exam.Application.Catalog.Contracts;
 using Exam.Application.Catalog.Queries;
 using Exam.Application.Catalog.Services;
 using Exam.Application.Common.Exceptions;
+using Exam.Application.Common.Interfaces;
+using Exam.Application.Common.Security;
 using Exam.Domain.Catalog;
 using Exam.Domain.Identity;
 using Exam.Domain.SharedKernel.Exceptions;
@@ -47,15 +49,18 @@ public sealed class AiGenerationsController : ControllerBase
 
     private readonly IMediator _mediator;
     private readonly AiQuestionGenerationService _generation;
+    private readonly ICurrentUser _currentUser;
     private readonly ILogger<AiGenerationsController> _logger;
 
     public AiGenerationsController(
         IMediator mediator,
         AiQuestionGenerationService generation,
+        ICurrentUser currentUser,
         ILogger<AiGenerationsController> logger)
     {
         _mediator = mediator;
         _generation = generation;
+        _currentUser = currentUser;
         _logger = logger;
     }
 
@@ -126,6 +131,13 @@ public sealed class AiGenerationsController : ControllerBase
 
             throw new ValidationException(errors);
         }
+
+        // 强制改密：这个端点绕过了 MediatR 管道，管道里的授权行为够不着它，
+        // 得自己按同一份规则拦一次——不然同一个用户在「生成试题」上能过、
+        // 在别的接口上被拦，两个入口的结论就不一样了。
+        // 顺序与非流式端点一致：先校验（管道里 Validation 在 Authorization 前），
+        // 权限点则由上面的 [Authorize] 策略在进方法之前就查过了。
+        PasswordChangeGuard.EnsureCanProceed(_currentUser);
 
         var type = QuestionTypes.FromName(request.Type) ?? QuestionTypes.FromStorage(request.Type)
             ?? throw new BusinessRuleException("题型无法识别。");

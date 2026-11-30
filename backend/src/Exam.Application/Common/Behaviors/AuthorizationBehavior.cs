@@ -1,6 +1,7 @@
 using Exam.Application.Common.Exceptions;
 using Exam.Application.Common.Interfaces;
 using Exam.Application.Common.Markers;
+using Exam.Application.Common.Security;
 using MediatR;
 
 namespace Exam.Application.Common.Behaviors;
@@ -41,10 +42,9 @@ public sealed class AuthorizationBehavior<TRequest, TResponse> : IPipelineBehavi
 
         // 强制改密：管理员重置密码或导入名单后，用户必须先改密。
         // 放行的只有标记了 IExemptFromPasswordChange 的请求（改密、看本人档案、登出）。
-        if (_currentUser.MustChangePassword && request is not IExemptFromPasswordChange)
-        {
-            throw new ForbiddenException("请先修改初始密码，再继续使用。");
-        }
+        // 规则本身放在 PasswordChangeGuard 里——绕开管道的流式端点也用同一份，
+        // 不然两个入口对同一个用户给出的结论会不一样。
+        PasswordChangeGuard.EnsureCanProceed(_currentUser, request is IExemptFromPasswordChange);
 
         var required = authorizable.RequiredPermissions;
         if (required.Count == 0)

@@ -26,6 +26,7 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
 {
     private const string AdminUsername = "aiadmin01";
     private const string AdminPassword = "Passw0rd!";
+    private const string MustChangeUsername = "aimustchange01";
 
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine")
         .WithDatabase("exam")
@@ -52,6 +53,8 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
 
         var roleId = await SeedRoleAsync(db);
         await SeedUserAsync(db, AdminUsername, AdminPassword, roleId);
+        // 强制改密期间的用户：管理员重置密码或导入名单后就是这样。
+        await SeedUserAsync(db, MustChangeUsername, AdminPassword, roleId, mustChangePassword: true);
 
         var now = DateTimeOffset.UtcNow;
         var difficulty = Tag.Create("difficulty.mid", "中等", TagGroup.Difficulty, 2, null, 0, now);
@@ -356,11 +359,43 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
         body.GetProperty("errors").GetProperty("Count")[0].GetString()!.ShouldContain("10");
     }
 
-    private async Task LoginAsync()
+    [Fact]
+    public async Task 强制改密期间_流式与非流式两个端点都拒绝()
+    {
+        // 流式端点绕过了 MediatR 管道，管道里的授权行为够不着它——
+        // 自己不拦的话，同一个用户在「生成试题」上能过、在别的接口上被拦，
+        // 两个入口对同一个用户给出的结论就不一样了。
+        await LoginAsync(MustChangeUsername, AdminPassword);
+
+        var payload = new
+        {
+            provider = "stub",
+            model = "stub-model",
+            count = 1,
+            type = "single",
+            difficultyTagId = _difficultyTagId,
+            tagIds = new[] { _knowledgeTagId },
+            prompt = "围绕 TCP 出单选题",
+        };
+
+        var stream = await _client.PostAsJsonAsync("/api/v1/ai/generations/stream", payload);
+        stream.StatusCode.ShouldBe(
+            HttpStatusCode.Forbidden,
+            await stream.Content.ReadAsStringAsync());
+
+        var normal = await _client.PostAsJsonAsync("/api/v1/ai/generations", payload);
+        normal.StatusCode.ShouldBe(
+            HttpStatusCode.Forbidden,
+            await normal.Content.ReadAsStringAsync());
+    }
+
+    private async Task LoginAsync(
+        string username = AdminUsername,
+        string password = AdminPassword)
     {
         var response = await _client.PostAsJsonAsync(
             "/api/v1/auth/login",
-            new { username = AdminUsername, password = AdminPassword });
+            new { username, password });
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
 
@@ -401,12 +436,21 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
         return role.Id;
     }
 
-    private static async Task SeedUserAsync(AppDbContext db, string username, string password, long roleId)
+    private static async Task SeedUserAsync(
+        AppDbContext db,
+        string username,
+        string password,
+        long roleId,
+        bool mustChangePassword = false)
     {
         var verifier = new Pbkdf2PasswordVerifier();
         var now = DateTimeOffset.UtcNow;
 
         var user = User.Register(username, username, verifier.Hash(password), now);
+        if (mustChangePassword)
+        {
+            user.MarkMustChangePassword(now);
+        }
         await db.Users.AddAsync(user);
         await db.SaveChangesAsync();
 
