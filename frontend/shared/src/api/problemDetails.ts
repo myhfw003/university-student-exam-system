@@ -98,6 +98,28 @@ export function messageForErrorCode(
   return ERROR_MESSAGE_MAP[errorCode] ?? fallback;
 }
 
+/**
+ * 服务端给的具体说明比错误码的固定说法更具体时，一并带出去。
+ *
+ * <p>
+ * 错误码的固定说法是「哪一类错」，服务端给的 `detail` 是「到底哪儿错了」——
+ * 比如「题目内容不合法」（23001）配的 detail 是「存在未知标签：甲、乙。」。
+ * 只留固定说法，用户不知道该改哪儿；只留 detail，界面上又丢了「这是一类什么错」。
+ * 两句都留着最好。
+ * </p>
+ */
+function withDetail(message: string, detail: string | undefined): string {
+  if (!detail) return message;
+  const trimmed = detail.trim();
+  if (!trimmed) return message;
+
+  const strip = (text: string) => text.replace(/[。.]+$/, "");
+  if (strip(trimmed) === strip(message)) return message;
+
+  // 服务端说得更细时才两句都留；说得更笼统时以固定说法为准。
+  return trimmed.length > message.length ? `${message}：${trimmed}` : message;
+}
+
 /** 把 ProblemDetails 归一化为统一的错误结构。 */
 export function normalizeProblem(problem: ProblemDetails | null | undefined): NormalizedProblem {
   const status = problem?.status;
@@ -107,7 +129,7 @@ export function normalizeProblem(problem: ProblemDetails | null | undefined): No
     (status !== undefined ? STATUS_MESSAGE_MAP[status] : undefined) ??
     NETWORK_ERROR_MESSAGE;
 
-  const normalized: NormalizedProblem = { message: mapped };
+  const normalized: NormalizedProblem = { message: withDetail(mapped, problem?.detail) };
   if (problem?.errorCode !== undefined) normalized.errorCode = problem.errorCode;
   if (status !== undefined) normalized.status = status;
   if (problem?.detail !== undefined) normalized.detail = problem.detail;

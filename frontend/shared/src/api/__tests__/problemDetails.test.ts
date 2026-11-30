@@ -77,3 +77,47 @@ describe("normalizeProblem · 字段级错误照单全收", () => {
     expect(normalized.message).toBe("请求参数校验失败");
   });
 });
+
+describe("normalizeProblem · 服务端给的具体说明别丢", () => {
+  it("错误码说「哪一类错」，服务端说「到底哪儿错了」，两句都留着", () => {
+    const normalized = normalizeProblem({
+      status: 422,
+      errorCode: 23001,
+      detail: "存在未知标签：甲、乙。",
+    });
+
+    expect(normalized.message).toBe("题目内容不合法：存在未知标签：甲、乙。");
+  });
+
+  it("具体说明与固定说法是一句话时不说两遍", () => {
+    const normalized = normalizeProblem({
+      status: 400,
+      errorCode: 20001,
+      detail: "请求参数校验失败。",
+    });
+
+    expect(normalized.message).toBe("请求参数校验失败");
+  });
+
+  it("具体说明比固定说法更笼统时以固定说法为准", () => {
+    // 20003 的固定说法是「资源不存在或已被删除」，服务端的 detail 只说
+    // 「资源不存在。」——两句都留反而绕。
+    const normalized = normalizeProblem({
+      status: 404,
+      errorCode: 20003,
+      detail: "资源不存在。",
+    });
+
+    expect(normalized.message).toBe("资源不存在或已被删除");
+  });
+
+  it("原始 detail 仍然留在错误对象上", () => {
+    const normalized = normalizeProblem({
+      status: 422,
+      errorCode: 23001,
+      detail: "存在未知标签：甲、乙。",
+    });
+
+    expect(normalized.detail).toBe("存在未知标签：甲、乙。");
+  });
+});
