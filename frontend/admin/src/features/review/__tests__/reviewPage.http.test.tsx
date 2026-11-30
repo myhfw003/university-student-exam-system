@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -315,5 +315,67 @@ describe("管理端阅卷中心 · HTTP 模式", () => {
     });
     // 指派的是「哪份卷宗」与「给谁」。
     expect(api.assignReviewTask.mock.calls[0]).toEqual(["7", "201"]);
+  });
+  it("迟到的旧卷宗详情不会把面板换回别的卷宗，分也不能打错", async () => {
+    const user = userEvent.setup();
+
+    // 队列里两份卷宗：先取到的那份（教师点开的是第二份）。
+    const TASK_B = {
+      ...TASK,
+      id: "8",
+      examName: "数据结构期中考试",
+      studentDisplayName: "另一位学生",
+      studentUsername: "other-student",
+    };
+    const DETAIL_B = {
+      ...DETAIL,
+      task: TASK_B,
+      stem: "简述二分查找的过程。",
+      studentDisplayName: "另一位学生",
+      studentUsername: "other-student",
+    };
+
+    // 第一份卷宗的细节一直不回来（慢响应），第二份先回来。
+    let resolveFirst: (value: unknown) => void = () => {};
+    const firstDetail = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    api.loadReviewTasks.mockResolvedValue({ items: [TASK, TASK_B], total: 2 });
+    api.loadReviewTaskDetail.mockImplementation((id: string) =>
+      id === TASK.id ? firstDetail : Promise.resolve(DETAIL_B),
+    );
+
+    const { container } = renderPage();
+
+    await waitFor(() => {
+      expect(container.querySelectorAll(".list-row")).toHaveLength(2);
+    });
+
+    // 教师点开第二份卷宗。
+    const rows = container.querySelectorAll(".list-row");
+    await user.click(rows[1]!);
+
+    await waitFor(() => {
+      expect(screen.getByText("简述二分查找的过程。")).toBeInTheDocument();
+    });
+
+    // 这时第一份卷宗的细节才回来——迟到的响应。
+    resolveFirst(DETAIL);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // 面板仍然是第二份：迟到的响应不能把面板换回别的卷宗。
+    expect(screen.getByText("简述二分查找的过程。")).toBeInTheDocument();
+    expect(screen.queryByText("简述 TCP 的三次握手过程。")).not.toBeInTheDocument();
+
+    // 打的分落在第二份卷宗上，不能落到第一份上去。
+    await user.click(screen.getByRole("button", { name: "8" }));
+    await user.click(screen.getByRole("button", { name: "保存评分" }));
+
+    await waitFor(() => {
+      expect(api.gradeReviewTask).toHaveBeenCalledTimes(1);
+    });
+    expect(api.gradeReviewTask.mock.calls[0]![0]).toBe("8");
   });
 });

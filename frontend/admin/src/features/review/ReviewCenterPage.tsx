@@ -60,7 +60,18 @@ export function ReviewCenterPage() {
   /** 只看指派给我的卷子（后端的 `mine`）。 */
   const [mineOnly, setMineOnly] = useState(false);
   const [currentId, setCurrentId] = useState("");
-  const [detail, setDetail] = useState<ReviewDetailView | null>(null);
+  /** 取回来的卷宗细节。可能是上一次选中的那一份——面板只认当前选中的。 */
+  const [loadedDetail, setLoadedDetail] = useState<ReviewDetailView | null>(null);
+  /**
+   * 面板要显示的卷宗：**只认当前选中的那一份**。
+   *
+   * <p>
+   * 换卷宗时新的一份还在路上，这中间面板若留着旧的那份，
+   * 教师接着打的分就打到别人的卷上了——被打分的那份卷子多了一笔阅卷记录，
+   * 自己那份反而还挂在「待阅」上。
+   * </p>
+   */
+  const detail = loadedDetail && loadedDetail.id === currentId ? loadedDetail : null;
   const [score, setScore] = useState(0);
   const [comment, setComment] = useState("");
   /** 批量采纳初判建议的二次确认。 */
@@ -76,10 +87,15 @@ export function ReviewCenterPage() {
   // 候选阅卷人：姓名要显示在「当前指派」上，所以一进页面就取（HTTP 模式）。
   const people = usePeopleCandidates(remote);
 
+  // 取卷宗细节是异步的：换卷宗时前一次请求可能还在路上，后一次先回来了。
+  // 谁先回来谁把面板换掉——面板就落回别的卷宗上了。
+  // 所以给每次请求编个号，只认最后发出去的那一次。
+  const detailRequestId = useRef(0);
+
   // 队列变化或换卷宗时同步当前卷宗。
   useEffect(() => {
     if (items.length === 0) {
-      setDetail(null);
+      setLoadedDetail(null);
       return;
     }
     const target = items.find((item) => item.id === currentId) ?? items[0];
@@ -87,11 +103,15 @@ export function ReviewCenterPage() {
     if (target.id !== currentId) setCurrentId(target.id);
     if (remote) {
       // HTTP 模式：列表只给摘要，卷宗细节（题干、参考答案、命中）另取。
+      const requestId = ++detailRequestId.current;
       void loadDetail(target.id).then((loaded) => {
-        if (loaded) setDetail(loaded);
+        // 已经有更新的请求在路上了，这次的结果作废——否则迟到的旧响应
+        // 会把面板换回别的卷宗，教师接着打的分就打到别人卷上了。
+        if (requestId !== detailRequestId.current) return;
+        if (loaded) setLoadedDetail(loaded);
       });
     } else {
-      setDetail(target);
+      setLoadedDetail(target);
     }
   }, [items, currentId, remote, loadDetail]);
 
@@ -299,10 +319,17 @@ export function ReviewCenterPage() {
         <div>
           {!detail ? (
             <section className="card">
-              <Empty
-                title="没有需要阅卷的作答"
-                body="答题者在答题端交卷后，主观题作答会自动进入阅卷队列。"
-              />
+              {items.length > 0 && currentId ? (
+                <Empty
+                  title="正在载入卷宗"
+                  body="卷宗细节取回来之前先不打分：分打到别的卷上就收不回来了。"
+                />
+              ) : (
+                <Empty
+                  title="没有需要阅卷的作答"
+                  body="答题者在答题端交卷后，主观题作答会自动进入阅卷队列。"
+                />
+              )}
             </section>
           ) : (
             <>

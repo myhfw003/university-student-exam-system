@@ -210,11 +210,18 @@ test.describe("阅卷 → 发布成绩 → 学生看到成绩（真实后端）"
     // 点错一份就会把分打到别的卷上。
     const queueRow = adminPage.locator(".list-row", { hasText: examName });
     await queueRow.first().click();
-    await expect(adminPage.getByText("答题者作答")).toBeVisible();
-    await expect(adminPage.getByText(examName).first()).toBeVisible();
+
+    // 右侧面板必须显示的是**这场考试**的卷宗。
+    // 整页找考试名会撞上队列行里的那个：那样断言过了也说明不了面板对了，
+    // 而面板显示别的卷宗时，分就打到别的卷上去了（学生那边看着像没阅过）。
+    const detailCard = adminPage.locator(".card", { hasText: "答题者作答" });
+    await expect(detailCard.getByText(examName)).toBeVisible();
 
     // 领取：先到先得，别的教师就抢不走了。
     await adminPage.getByRole("button", { name: "领取任务" }).click();
+
+    // 领取会把筛选切到「阅卷中」，面板仍要停在这一份卷宗上。
+    await expect(detailCard.getByText(examName)).toBeVisible();
 
     // 打分：点分数档位，再保存评分。
     await adminPage.getByRole("button", { name: "8", exact: true }).click();
