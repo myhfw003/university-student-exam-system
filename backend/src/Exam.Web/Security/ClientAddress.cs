@@ -70,10 +70,50 @@ public static class ClientAddress
     /// </para>
     /// </summary>
     public static IReadOnlyList<IPNetwork> LocalNetworks()
+        => NetworksOf(NetworkInterface.GetAllNetworkInterfaces());
+
+    /// <summary>
+    /// 容器网桥相关接口的名头前缀。
+    /// <para>
+    /// Docker 的网桥叫 <c>docker0</c>（默认网桥）与 <c>br-&lt;hash&gt;</c>（compose 自建网桥），
+    /// 容器与网桥之间是 <c>veth*</c>。
+    /// </para>
+    /// </summary>
+    private static readonly string[] ContainerBridgeInterfacePrefixes = ["docker", "br-", "veth"];
+
+    /// <summary>接口名是不是容器网桥/虚拟网卡。</summary>
+    public static bool IsContainerBridgeInterface(string name)
+        => ContainerBridgeInterfacePrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
+
+    /// <summary>
+    /// 进程是否与宿主机共用网络（宿主网络形态的容器，或直接在宿主机上跑）。
+    /// <para>
+    /// 判据是**能不能看到容器的网桥接口**：普通网桥形态的容器只看得到自己的 eth0 与 lo，
+    /// 宿主网络形态的容器与宿主机共用网络命名空间，能看到 docker0 / br-*。
+    /// </para>
+    /// </summary>
+    public static bool SharesHostNetwork()
+        => NetworkInterface.GetAllNetworkInterfaces().Any(nic => IsContainerBridgeInterface(nic.Name));
+
+    /// <summary>
+    /// 宿主机上的容器网桥网段（docker0 / br-* / veth* 所在的网段）。
+    /// <para>
+    /// 宿主网络形态下用它当「受信任反向代理网段」的兜底：反向代理在 compose 网桥上，
+    /// 而**考场局域网不在网桥网段里**，所以局域网里伪造的 <c>X-Forwarded-For</c> 不会被采信
+    /// （否则就能改掉审计记的地址与限流的分桶键）。
+    /// </para>
+    /// </summary>
+    public static IReadOnlyList<IPNetwork> ContainerBridgeNetworks()
+        => NetworksOf(
+            NetworkInterface.GetAllNetworkInterfaces().Where(nic => IsContainerBridgeInterface(nic.Name)));
+
+    /// <summary>取这些接口上的 IPv4 网段（去重）。</summary>
+    private static IReadOnlyList<IPNetwork> NetworksOf(IEnumerable<NetworkInterface> interfaces)
     {
         var networks = new List<IPNetwork>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        foreach (var nic in interfaces)
         {
             if (nic.OperationalStatus != OperationalStatus.Up)
             {
@@ -100,7 +140,11 @@ public static class ClientAddress
                 }
 
                 // 取网络地址（不是接口地址）：日志里看到 172.21.0.0/16 比 172.21.0.5/16 清楚。
-                networks.Add(new IPNetwork(MaskAddress(unicast.Address, mask), prefix));
+                var network = new IPNetwork(MaskAddress(unicast.Address, mask), prefix);
+                if (seen.Add($"{network}/{prefix}"))
+                {
+                    networks.Add(network);
+                }
             }
         }
 

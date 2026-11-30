@@ -429,6 +429,28 @@ IList<System.Net.IPNetwork> TrustedProxyNetworks()
         return networks;
     }
 
+    // 宿主网络形态（API 与宿主机共用网络命名空间）：**不能**按「本机所有网段」兜底——
+    // 那会把考场局域网（172.16.90.0/24 之类）也算成受信任代理，
+    // 局域网里伪造的 X-Forwarded-For 就能改掉审计记的地址与限流的分桶键。
+    // 此时只信容器网桥所在的网段：反向代理在 compose 网桥上，而考场局域网不在。
+    if (ClientAddress.SharesHostNetwork())
+    {
+        foreach (var network in ClientAddress.ContainerBridgeNetworks())
+        {
+            app.Logger.LogInformation("API 跑在宿主网络：受信任代理网段按容器网桥兜底：{Network}", network);
+            networks.Add(network);
+        }
+
+        if (networks.Count == 0)
+        {
+            app.Logger.LogWarning(
+                "API 跑在宿主网络，却没找到容器网桥：转发头里的来源地址不会被采信。" +
+                "若反向代理不在本机的容器网段里，请显式配置 ForwardedHeaders:KnownNetworks。");
+        }
+
+        return networks;
+    }
+
     if (ClientAddress.IsContainer())
     {
         foreach (var network in ClientAddress.LocalNetworks())
