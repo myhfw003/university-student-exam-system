@@ -9,9 +9,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { useAuth, useToastStore } from "@exam/shared";
 
-/** 被测的 API 函数。 */
-const api = {
+/**
+ * 被测的 API 函数。
+ *
+ * 用 `vi.hoisted` 声明：`vi.mock` 会被提升到文件顶部，
+ * 而本文件在 mock 之前就 import 了 `@exam/shared`（它会带出 api 模块），
+ * mock 工厂执行时 `api` 还没初始化——直接写 `const api = {...}` 会炸。
+ */
+const api = vi.hoisted(() => ({
   loadBanks: vi.fn(),
   loadBank: vi.fn(),
   loadQuestions: vi.fn(),
@@ -33,7 +40,9 @@ const api = {
   adoptImportBatch: vi.fn(),
   loadImportBatches: vi.fn(),
   loadImportBatch: vi.fn(),
-};
+  loadAiProviders: vi.fn(),
+  generateAiQuestionsStream: vi.fn(),
+}));
 
 vi.mock("@exam/shared/api", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -99,6 +108,12 @@ const BANK_DETAIL = {
   },
 };
 
+/** 最近一条提示条文案（提示条渲染在应用外壳上，单元测试里直接读 store）。 */
+function lastToast(): string | undefined {
+  const toasts = useToastStore.getState().toasts;
+  return toasts[toasts.length - 1]?.message;
+}
+
 describe("管理端题库 · HTTP 模式", () => {
   beforeEach(() => {
     for (const fn of Object.values(api)) fn.mockReset();
@@ -132,6 +147,20 @@ describe("管理端题库 · HTTP 模式", () => {
       { id: "10", name: "高等数学", group: "domain", groupLabel: "领域", level: null },
     ]);
     api.batchQuestionStatus.mockResolvedValue({ total: 1, succeeded: 1, items: [] });
+    api.loadImportBatches.mockResolvedValue({ items: [], total: 0 });
+    // AI 生成是独立权限点：系统管理员带这个点。
+    useAuth.setState({
+      status: "authenticated",
+      user: {
+        id: "u-admin",
+        account: "admin",
+        name: "管理员",
+        roles: ["system_admin"],
+        orgTags: [],
+      },
+    });
+    // 提示条是全局 store，测试间清空。
+    useToastStore.setState({ toasts: [] });
     api.createBank.mockResolvedValue(BANK_DETAIL);
     api.updateBank.mockResolvedValue(BANK_DETAIL);
     api.deleteBank.mockResolvedValue(undefined);
@@ -452,5 +481,94 @@ describe("管理端题库 · HTTP 模式", () => {
     // 表头没有存 → 列映射锁住，并把原因说出来（别让人对着空下拉发呆）。
     expect(screen.getByText(/文件表头只在解析当场拿得到/)).toBeInTheDocument();
     expect(screen.getByLabelText("题干来源列")).toBeDisabled();
+  });
+
+  it("AI 生成：一道都没成时不能报成功", async () => {
+    const user = userEvent.setup();
+    api.loadAiProviders.mockResolvedValue([
+      {
+        name: "minimax",
+        displayName: "MiniMax",
+        configured: true,
+        defaultModel: "MiniMax-M3.1-Flash",
+        models: ["MiniMax-M3.1-Flash"],
+      },
+    ]);
+    // 模型一道都没给出来：不能报「已生成 0 道，请到候选题队列审核」——
+    // 那是绿消息，老师会以为生成成功了。
+    api.generateAiQuestionsStream.mockImplementation(
+      async (_input: unknown, handlers: { onDone?: (summary: unknown) => void }) => {
+        handlers.onDone?.({
+          requested: 2,
+          succeeded: 0,
+          failed: 0,
+          provider: "minimax",
+          providerName: "MiniMax",
+          model: "MiniMax-M3.1-Flash",
+        });
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=produce"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "AI 生成" }));
+    await user.type(screen.getByLabelText("生成指令"), "围绕 TCP 出单选题");
+    await user.click(screen.getByRole("button", { name: /生成候选题/ }));
+
+    await waitFor(() => {
+      expect(lastToast()).toBe("模型没有给出可用题目，换一下出题要求再试一次。");
+    });
+  });
+
+  it("AI 生成：生成中可以取消", async () => {
+    const user = userEvent.setup();
+    api.loadAiProviders.mockResolvedValue([
+      {
+        name: "minimax",
+        displayName: "MiniMax",
+        configured: true,
+        defaultModel: "MiniMax-M3.1-Flash",
+        models: ["MiniMax-M3.1-Flash"],
+      },
+    ]);
+    // 模型一直没出声：只能靠「取消」停下来。
+    let aborted = false;
+    api.generateAiQuestionsStream.mockImplementation(
+      (_input: unknown, _handlers: unknown, signal?: AbortSignal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("已取消生成。已出的题目留在候选题队列里。"));
+          });
+        }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=produce"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "AI 生成" }));
+    await user.type(screen.getByLabelText("生成指令"), "围绕 TCP 出单选题");
+    await user.click(screen.getByRole("button", { name: /生成候选题/ }));
+
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    await user.click(cancel);
+
+    await waitFor(() => {
+      expect(aborted).toBe(true);
+    });
+    await waitFor(() => {
+      expect(lastToast()).toContain("已取消生成");
+    });
   });
 });
