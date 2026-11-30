@@ -13,6 +13,7 @@
 | 监控 | 容器（monitoring profile）：`prometheus` / `alertmanager` / `grafana` / `node-exporter` |
 | 入口 | `http://172.16.90.253/`（学生端）、`http://172.16.90.253/admin/`（管理端）、`/portal/`（门户） |
 | 宿主机的 80 | **被既有 nginx 占用** → 复用它做反向代理：配置在 `/etc/nginx/conf.d/exam.conf`，把请求转给 compose 的入口容器（宿主机的 8088） |
+| API 的网络 | **宿主网络**（`deploy/docker-compose.hostnet.yml` 覆盖层）：容器转发出去的包收不到回包，API 改走宿主机栈出网——**这是 AI 生成试题能用的前提** |
 
 数据库在宿主机上时，容器经 **docker0 网关 `172.17.0.1`** 连它；
 PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 docker0 与 compose 网段）。
@@ -37,7 +38,11 @@ PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 do
    经容器多层引号传 `-v app_password=…` 会被吞掉，脚本第一行就 abort，后面的授权一条没执行
    （表现为 API 报「对模式 delivery 的权限不足」）。
 6. **起栈**（**不起 postgres / migrate / db-grants / backup**）：
-   `docker compose up -d --no-deps api worker web nginx redis minio`。
+   `docker compose -f docker-compose.yml -f docker-compose.hostnet.yml up -d --no-deps api worker web nginx redis minio`。
+   **覆盖层必须带上**：这台机器的容器转发路径收不到回包（见运维手册 §1.4），
+   API 不改用宿主网络就出不了网，AI 生成试题会一直卡到超时。
+   覆盖层改了 api / redis / minio / nginx 四个服务，**入口 nginx 要重建**才生效：
+   `docker compose -f docker-compose.yml -f docker-compose.hostnet.yml up -d --no-deps --force-recreate nginx`。
    顺序有讲究：**先 api 再 nginx**——nginx 的上游是 api 的服务名，api 不在 DNS 里它起不来。
    入口容器的 8088 对宿主机开放，**宿主机原有的 nginx 反代到它**：
    ```nginx
@@ -112,6 +117,9 @@ PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 do
 | 监控 | prometheus healthy；grafana / alertmanager / node-exporter 在跑 |
 | 备份 | 首备成功（32.6MB / 1562 个文件）；WAL 连续归档在推 |
 | 校验失败响应 | 缺必填字段返回 `errorCode=20001` + `traceId` + 中文字段错误（`{"Code":["不能为空。"]}`），不再是英文的 `ValidationProblemDetails` |
+| AI 生成（流式） | `POST /api/v1/ai/generations/stream` 实测 200，收到 `question` + `done` 两��事件，1 道题 31 秒落库 ✓（**宿主网络形态下才通**） |
+| 来源地址：经 nginx + 转发头 | 采信代理带来的地址（审计记真实对端，不是 172.18.0.1）✓ |
+| 来源地址：局域网伪造转发头 | 伪造的 `X-Forwarded-For` 不被采信 ✓（宿主网络形态下受信任段只有容器网桥） |
 
 ## 4. 已知限制
 
@@ -123,13 +131,16 @@ PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 do
    用户每 15 分钟被登出一次。改成 HTTPS 后要把它调回 true。
 3. **仓库里的 backup 容器没有运行**（数据库在宿主机上，它不适用）；
    备份由宿主机的 `exam-backup.service` 做。
-4. **目标机容器网络无 DNS**：那边不能再构建镜像，容器里也访问不了外网。
-   业务功能不受影响（导入是纯本地解析），但 **AI 生成试题用不了**——
-   模型服务在公网，容器既没 DNS 也没出网，调用会失败（报 502 / `27102`）。
-   要在这台上用 AI，得先给容器网段出网（DNS + 路由），这是环境活，不是代码问题。
-5. **受信任代理网段 = 容器自身网段**：宿主机自己与同网桥容器的流量在应用看来都落在受信任段内
-   （Docker 的 NAT 会把来源改写成网桥网关），它们自带的 `X-Forwarded-For` 会被采信。
-   **局域网里的真实机器不受影响**——直连 API 时来源就是它自己的地址（已实测）。
+4. **目标机容器转发路径收不到回包**：那边不能再构建镜像；容器自己出不了网。
+   **AI 生成试题已经能用**：API 改用宿主网络（`docker-compose.hostnet.yml` 覆盖层），
+   出网流量由宿主机栈发出，与宿主机自己的 curl 同路（运维手册 §1.4 有抓包实测）。
+   **worker 不出网，保持默认网络即可**，别多套一层。
+5. **受信任代理网段 = 容器网桥网段**（宿主网络形态下）：
+   API 与宿主机共用网络命名空间，能看到宿主机所有网卡——**不能**按「本机所有网段」兜底，
+   否则考场局域网（172.16.90.0/24）会被算成受信任代理，局域网里伪造的 `X-Forwarded-For`
+   就能改掉审计记的地址与限流的分桶键。代码里按「接口名是不是容器网桥」区分两种形态
+   （`ClientAddress.SharesHostNetwork`）。反向代理不在本机容器网段里时，
+   用 `ForwardedHeaders__KnownNetworks` 显式指定。
 6. 应用日志里会有一条 `libgssapi_krb5.so.2` 缺失的告警：非致命（认证回落口令），可忽略。
 7. **AI 生成走 SSE，两段反代都要 `proxy_buffering off`**：compose 栈的 nginx
    （仓库里已配好）与宿主机的这套 nginx（手工配，见 §2.6）。
