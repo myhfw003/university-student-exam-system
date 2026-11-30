@@ -111,6 +111,7 @@ PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 do
 | 来源地址：经 nginx + 转发头 | 采信代理带来的地址 ✓ |
 | 监控 | prometheus healthy；grafana / alertmanager / node-exporter 在跑 |
 | 备份 | 首备成功（32.6MB / 1562 个文件）；WAL 连续归档在推 |
+| 校验失败响应 | 缺必填字段返回 `errorCode=20001` + `traceId` + 中文字段错误（`{"Code":["不能为空。"]}`），不再是英文的 `ValidationProblemDetails` |
 
 ## 4. 已知限制
 
