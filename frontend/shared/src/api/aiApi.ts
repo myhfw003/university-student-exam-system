@@ -351,9 +351,14 @@ export async function generateAiQuestionsStream(
   signal?.addEventListener("abort", forwardAbort);
 
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  // 空闲超时要跟「老师自己取消」分开说：前者是系统判定卡住了，后者是主动停的。
+  let timedOut = false;
   const armIdle = (): void => {
     if (idleTimer !== undefined) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => controller.abort(), AI_GENERATION_IDLE_TIMEOUT_MS);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, AI_GENERATION_IDLE_TIMEOUT_MS);
   };
   armIdle();
 
@@ -387,6 +392,8 @@ export async function generateAiQuestionsStream(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    // 收到「完成」或「错误」才算正常收尾。
+    let finished = false;
 
     for (;;) {
       const { done, value } = await reader.read();
@@ -399,30 +406,51 @@ export async function generateAiQuestionsStream(
       while (separator >= 0) {
         const block = buffer.slice(0, separator);
         buffer = buffer.slice(separator + 2);
-        dispatchSseBlock(block, handlers);
+        const event = dispatchSseBlock(block, handlers);
+        if (event === "done" || event === "error") finished = true;
         separator = buffer.indexOf("\n\n");
       }
     }
+
+    // 流断了却没收到「完成」：连接中断、服务重启、代理超时都可能这样。
+    // 不说的话，界面上就是「题目出到一半，然后什么也没有」——老师不知道出了什么事。
+    if (!finished) {
+      throw new Error(
+        "连接中断，生成没有正常结束。已出的题目已留在候选题队列里，剩下的可以重新生成。",
+      );
+    }
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(
+        `生成超时：${Math.round(AI_GENERATION_IDLE_TIMEOUT_MS / 1000)} 秒没有收到新内容，已中止。` +
+          "已出的题目留在候选题队列里。",
+      );
+    }
+    if (signal?.aborted) {
+      throw new Error("已取消生成。已出的题目留在候选题队列里。");
+    }
+    throw error;
   } finally {
     if (idleTimer !== undefined) clearTimeout(idleTimer);
     signal?.removeEventListener("abort", forwardAbort);
   }
 }
 
-function dispatchSseBlock(block: string, handlers: AiGenerationStreamHandlers): void {
+/** 处理一块 SSE，返回事件名（调用方据此判断流是不是正常收尾了）。 */
+function dispatchSseBlock(block: string, handlers: AiGenerationStreamHandlers): string | null {
   const parsed = parseSseBlock(block);
-  if (!parsed) return;
+  if (!parsed) return null;
 
   let payload: unknown;
   try {
     payload = JSON.parse(parsed.data);
   } catch {
-    return;
+    return parsed.event;
   }
 
   if (parsed.event === "done") {
     handlers.onDone?.(payload as AiGenerationStreamSummary);
-    return;
+    return parsed.event;
   }
 
   if (parsed.event === "error") {
@@ -431,7 +459,7 @@ function dispatchSseBlock(block: string, handlers: AiGenerationStreamHandlers): 
       errorCode: Number(dto.errorCode ?? 20500),
       message: typeof dto.message === "string" ? dto.message : "生成中断，请重试。",
     });
-    return;
+    return parsed.event;
   }
 
   const item = toStreamItem(payload);
@@ -440,4 +468,6 @@ function dispatchSseBlock(block: string, handlers: AiGenerationStreamHandlers): 
   } else if (parsed.event === "failed") {
     handlers.onFailed?.(item);
   }
+
+  return parsed.event;
 }

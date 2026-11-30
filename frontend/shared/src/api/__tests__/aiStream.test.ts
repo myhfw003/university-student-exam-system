@@ -8,7 +8,7 @@
    ========================================================================== */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateAiQuestionsStream } from "../aiApi";
+import { AI_GENERATION_IDLE_TIMEOUT_MS, generateAiQuestionsStream } from "../aiApi";
 
 /** 把若干段文本拼成一个可读的流（模拟网络包的任意切分）。 */
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
@@ -42,6 +42,14 @@ function questionEvent(index: number, questionId: number): string {
   return (
     `event: question\ndata: {"index":${index},"succeeded":true,"questionId":${questionId},` +
     `"code":"AI-1","type":"single","stem":"第 ${index} 道","score":5,"errors":[]}\n\n`
+  );
+}
+
+/** 「完成」事件：流正常收尾的标志。 */
+function doneEvent(succeeded = 1): string {
+  return (
+    `event: done\ndata: {"requested":${succeeded},"succeeded":${succeeded},"failed":0,` +
+    `"provider":"minimax","providerName":"MiniMax","model":"MiniMax-M3.1-Flash"}\n\n`
   );
 }
 
@@ -94,7 +102,9 @@ describe("generateAiQuestionsStream · 消费 SSE", () => {
     const full = questionEvent(1, 101);
     const cut = Math.floor(full.length / 2);
 
-    const fetchMock = vi.fn(async () => sseResponse([full.slice(0, cut), full.slice(cut)]));
+    const fetchMock = vi.fn(async () =>
+      sseResponse([full.slice(0, cut), full.slice(cut), doneEvent()]),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const questions: string[] = [];
@@ -209,7 +219,7 @@ describe("generateAiQuestionsStream · 消费 SSE", () => {
 
   it("标签主键发的是数字而不是字符串", async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-      sseResponse([]),
+      sseResponse([doneEvent()]),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -230,5 +240,77 @@ describe("generateAiQuestionsStream · 消费 SSE", () => {
     const body = JSON.parse(String(init?.body));
     expect(body.difficultyTagId).toBe(12);
     expect(body.tagIds).toEqual([34]);
+  });
+});
+
+describe("generateAiQuestionsStream · 流没走完时要说清发生了什么", () => {
+  // 2026-11-27 公测机上排查过一轮：题目出到一半，界面上就「什么也没有了」——
+  // 连接断了、服务重启了、代理超时了，客户端都只是安静地结束，
+  // 老师既不知道出了什么事，也不知道已经出了几道。
+  const input = {
+    provider: "minimax",
+    model: "MiniMax-M3.1-Flash",
+    count: 2,
+    type: "single",
+    difficultyTagId: "12",
+    tagIds: [],
+    prompt: "出题",
+  };
+
+  it("流断了没收到「完成」要报错，不能静默结束", async () => {
+    const fetchMock = vi.fn(async () => sseResponse([questionEvent(1, 101)]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const questions: number[] = [];
+
+    await expect(
+      generateAiQuestionsStream(input, { onQuestion: (item) => questions.push(item.index) }),
+    ).rejects.toThrow(/连接中断/);
+
+    // 已经出了的那道题还是收到了——它确实落库了。
+    expect(questions).toEqual([1]);
+  });
+
+  it("老师取消生成要说清是取消，不是失败", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = generateAiQuestionsStream(input, {}, controller.signal);
+    controller.abort();
+
+    await expect(promise).rejects.toThrow(/已取消生成/);
+  });
+
+  it("长时间没有新内容要判超时", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const promise = generateAiQuestionsStream(input, {});
+      // 先把断言挂上：定时器一走，promise 当场就拒了，
+      // 没人接手的话会被当成「未处理的拒绝」。
+      const expectation = expect(promise).rejects.toThrow(/生成超时/);
+      await vi.advanceTimersByTimeAsync(AI_GENERATION_IDLE_TIMEOUT_MS + 1);
+
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

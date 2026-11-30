@@ -7,7 +7,7 @@
      内容生产  —— CSV 导入与 AI 生成（均产出草稿候选题）
    ========================================================================== */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Badge,
@@ -266,6 +266,8 @@ export function BankWorkbenchPage() {
   /** 流式生成的进度：目标几道、已经回来几道。 */
   const [genProgress, setGenProgress] = useState<{ requested: number; done: number } | null>(null);
   const [genBusy, setGenBusy] = useState(false);
+  /** 生成中的中止器：老师点「取消」时用它把流停掉。 */
+  const genAbortRef = useRef<AbortController | null>(null);
   /** 导入模板：HTTP 模式取服务端那份，mock 模式用本地同样的定义。 */
   const [template, setTemplate] = useState<ImportTemplate | null>(null);
 
@@ -572,6 +574,10 @@ export function BankWorkbenchPage() {
       setGenItems([]);
       setGenProgress({ requested: genCount, done: 0 });
 
+      // 中止器：老师点「取消」时用它把流停掉。
+      const controller = new AbortController();
+      genAbortRef.current = controller;
+
       const push = (item: AiGenerationStreamItem): void => {
         setGenItems((prev) => [...prev, item]);
         setGenProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
@@ -608,7 +614,15 @@ export function BankWorkbenchPage() {
                 failed: summary.failed,
                 items: [],
               });
-              if (summary.failed > 0) {
+              if (summary.succeeded === 0) {
+                // 一道都没成，不能报「已生成 0 道，请到候选题队列审核」——
+                // 那是绿消息，老师会以为生成成功了，去队列里找一圈什么也没有。
+                toast.error(
+                  summary.failed > 0
+                    ? `没有生成可用题目：${summary.failed} 道都没通过校验`
+                    : "模型没有给出可用题目，换一下出题要求再试一次。",
+                );
+              } else if (summary.failed > 0) {
                 toast.error(`已生成 ${summary.succeeded} 道候选题，${summary.failed} 道未通过校验`);
               } else {
                 toast.ok(`已生成 ${summary.succeeded} 道候选题，请到候选题队列审核`);
@@ -616,10 +630,12 @@ export function BankWorkbenchPage() {
               candidateQuery.refresh();
             },
           },
+          controller.signal,
         );
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "生成失败");
       } finally {
+        genAbortRef.current = null;
         setGenBusy(false);
         setGenProgress(null);
       }
@@ -1431,14 +1447,21 @@ export function BankWorkbenchPage() {
                     </Button>
                   )
                 ) : (
-                  <Button
-                    variant="primary"
-                    disabled={genBusy}
-                    onClick={() => void handleGenerate()}
-                  >
-                    <Icon name="flag" />
-                    {genBusy ? "生成中…" : "生成候选题"}
-                  </Button>
+                  <>
+                    <Button
+                      variant="primary"
+                      disabled={genBusy}
+                      onClick={() => void handleGenerate()}
+                    >
+                      <Icon name="flag" />
+                      {genBusy ? "生成中…" : "生成候选题"}
+                    </Button>
+                    {genBusy ? (
+                      <Button variant="ghost" onClick={() => genAbortRef.current?.abort()}>
+                        取消
+                      </Button>
+                    ) : null}
+                  </>
                 )}
                 <span className="text-sm text-3">
                   {produceMode === "import"
