@@ -7,7 +7,7 @@
    没有标签列），题库的题目归属由「批量加入 / 移出题库」维护。
    ========================================================================== */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Button,
@@ -27,6 +27,7 @@ import { Icon } from "@/app/Icon";
 import { TagChips } from "../shared/bits";
 import { TagPicker } from "../shared/TagPicker";
 import { useAdminBanks, useAdminQuestions, type AdminBankRow } from "./useAdminBanks";
+import { usePoolStatistics } from "./usePoolStatistics";
 
 /** 跨库视图的题目查询条件（模块级常量：每次渲染新建数组会让查询反复重跑）。 */
 const ALL_QUESTIONS = {
@@ -55,19 +56,9 @@ export function BanksPage() {
   const [questionIds, setQuestionIds] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<AdminBankRow | null>(null);
 
-  const allStats = useMemo(
-    () =>
-      banks.reduce(
-        (acc, bank) => ({
-          total: acc.total + bank.stats.total,
-          published: acc.published + bank.stats.published,
-          draft: acc.draft + bank.stats.draft,
-          disabled: acc.disabled + bank.stats.disabled,
-        }),
-        { total: 0, published: 0, draft: 0, disabled: 0 },
-      ),
-    [banks],
-  );
+  // 跨库合计按**全部题目**算（与工作台的跨库视图同一口径）：
+  // 把各题库的统计加起来会漏掉没挂到任何题库上的题——那些题照样能组卷。
+  const { stats: allStats } = usePoolStatistics("__all__");
 
   const openCreate = () => {
     setEditing(null);

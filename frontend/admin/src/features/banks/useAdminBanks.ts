@@ -78,6 +78,8 @@ export interface AdminQuestionFilter {
   bankId: string;
   /** 状态：`published` / `draft` / `disabled` / `all`。 */
   status: string;
+  /** 来源：`manual` / `import` / `ai` / `all`。 */
+  source?: string;
   /** 题型；`all` 表示不限。 */
   type: string;
   /** 关键词（题号或题干）。 */
@@ -90,6 +92,10 @@ export interface AdminQuestionFilter {
   matchMode?: TagMatchMode;
   /** 是否拉取；标签页切换时避免无谓的请求。 */
   enabled?: boolean;
+  /** 页码（从 1 开始）。 */
+  page?: number;
+  /** 每页条数。 */
+  size?: number;
 }
 
 /* ------------------------------------------------------------ 题库清单 */
@@ -286,6 +292,12 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
   // 标签目录：HTTP 模式来自服务端（标签 ID 是数字主键，本地目录的假 ID 发过去会被拒）。
   const { tags: catalogTags } = useCatalogTags();
 
+  // 标签数组按**内容**缓存一份：调用方多半是就地写的 `tagIds: []`，
+  // 每次渲染都是新数组——直接放进依赖里，取数 effect 会一轮轮地反复触发。
+  const tagKey = filter.tagIds.join(",");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stableTagIds = useMemo(() => filter.tagIds, [tagKey]);
+
   const [remoteQuestions, setRemoteQuestions] = useState<Question[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -307,10 +319,13 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
           bankId: filter.bankId && filter.bankId !== "__all__" ? filter.bankId : undefined,
           status: filter.status,
           type: filter.type,
+          source: filter.source && filter.source !== "all" ? filter.source : undefined,
           keyword: filter.keyword.trim() || undefined,
-          tagIds: filter.tagIds.length > 0 ? filter.tagIds : undefined,
+          tagIds: stableTagIds.length > 0 ? stableTagIds : undefined,
           includeDescendants: filter.includeDescendants ?? true,
           matchMode: filter.matchMode ?? "any",
+          page: filter.page,
+          size: filter.size,
         });
         if (cancelled) return;
         setRemoteQuestions(
@@ -345,17 +360,21 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
     filter.bankId,
     filter.status,
     filter.type,
+    filter.source,
     filter.keyword,
-    filter.tagIds,
+    stableTagIds,
     filter.includeDescendants,
     filter.matchMode,
     filter.enabled,
+    filter.page,
+    filter.size,
     token,
   ]);
 
-  const mockRows = useMemo<Question[]>(() => {
-    if (remote) return [];
-    if (filter.enabled === false) return [];
+  // mock 模式：一页的题目 + 筛选后的总数（HTTP 模式下 total 来自服务端）。
+  const mockPage = useMemo<{ rows: Question[]; total: number }>(() => {
+    if (remote) return { rows: [], total: 0 };
+    if (filter.enabled === false) return { rows: [], total: 0 };
     const bank = mockBanks.find((b) => b.id === filter.bankId);
     const list =
       !filter.bankId || filter.bankId === "__all__"
@@ -363,9 +382,12 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
         : (bank?.questionIds ?? [])
             .map((qid) => mockQuestions.find((q) => q.id === qid))
             .filter((q): q is Question => Boolean(q));
-    return list.filter((q) => {
+    const filtered = list.filter((q) => {
       if (filter.status !== "all" && q.status !== filter.status) return false;
       if (filter.type !== "all" && q.type !== filter.type) return false;
+      if (filter.source && filter.source !== "all" && (q.source ?? "manual") !== filter.source) {
+        return false;
+      }
       if (filter.keyword) {
         const kw = filter.keyword.toLowerCase();
         if (!`${q.id} ${q.code ?? ""} ${q.stem}`.toLowerCase().includes(kw)) return false;
@@ -381,6 +403,14 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
       }
       return true;
     });
+    // mock 模式没有服务端分页：这里自己切一页，行为与 HTTP 模式一致。
+    const size = filter.size ?? 50;
+    const page = filter.page ?? 1;
+    const rows =
+      !size || filtered.length <= size
+        ? filtered
+        : filtered.slice((page - 1) * size, page * size);
+    return { rows, total: filtered.length };
   }, [remote, mockQuestions, mockBanks, filter]);
 
   const refresh = useCallback(() => setToken((value) => value + 1), []);
@@ -555,8 +585,8 @@ export function useAdminQuestions(filter: AdminQuestionFilter): {
   );
 
   return {
-    questions: remote ? remoteQuestions : mockRows,
-    total: remote ? total : mockRows.length,
+    questions: remote ? remoteQuestions : mockPage.rows,
+    total: remote ? total : mockPage.total,
     loading,
     refresh,
     setStatus,

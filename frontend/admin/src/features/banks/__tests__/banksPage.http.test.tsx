@@ -23,6 +23,7 @@ const api = vi.hoisted(() => ({
   loadBank: vi.fn(),
   loadQuestions: vi.fn(),
   loadQuestion: vi.fn(),
+  loadQuestionStatistics: vi.fn(),
   createBank: vi.fn(),
   updateBank: vi.fn(),
   deleteBank: vi.fn(),
@@ -108,6 +109,12 @@ const BANK_DETAIL = {
   },
 };
 
+/** 统计卡上的数字（按标签文字找那张卡）。 */
+function statValue(label: string): string {
+  const node = screen.getByText(label, { selector: ".stat-label" });
+  return node.closest(".stat")?.textContent ?? "";
+}
+
 /** 最近一条提示条文案（提示条渲染在应用外壳上，单元测试里直接读 store）。 */
 function lastToast(): string | undefined {
   const toasts = useToastStore.getState().toasts;
@@ -120,6 +127,17 @@ describe("管理端题库 · HTTP 模式", () => {
     api.loadBanks.mockResolvedValue([BANK]);
     api.loadBank.mockResolvedValue(BANK_DETAIL);
     api.loadQuestions.mockResolvedValue({ items: BANK_DETAIL.questions, total: 2 });
+    // 题目池统计：工作台顶上那排数字走这个接口。
+    api.loadQuestionStatistics.mockResolvedValue({
+      total: 2,
+      draft: 1,
+      published: 1,
+      disabled: 0,
+      objectiveCount: 1,
+      objectiveScore: 5,
+      subjectiveCount: 1,
+      subjectiveScore: 10,
+    });
     api.loadQuestion.mockResolvedValue({
       ...BANK_DETAIL.questions[0],
       options: [
@@ -232,6 +250,64 @@ describe("管理端题库 · HTTP 模式", () => {
     await waitFor(() => {
       expect(api.setQuestionStatus).toHaveBeenCalledWith("30", "disable");
     });
+  });
+
+  it("工作台的统计跟着题目状态变：停用一道，已发布就少一道", async () => {
+    // 服务端统计：停用前已发布 6 道，停用后 5 道。
+    let published = 6;
+    api.loadQuestionStatistics.mockImplementation(async () => ({
+      total: 9,
+      draft: 3,
+      published,
+      disabled: 0,
+      objectiveCount: 4,
+      objectiveScore: 20,
+      subjectiveCount: 2,
+      subjectiveScore: 10,
+    }));
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=questions"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(statValue("已发布")).toContain("6");
+    });
+
+    // 停用会让已发布数变少：统计必须重新取，不能停在旧值上。
+    api.setQuestionStatus.mockImplementation(async () => {
+      published = 5;
+    });
+    await user.click(screen.getAllByRole("button", { name: "停用" })[0]!);
+
+    await waitFor(() => {
+      expect(statValue("已发布")).toContain("5");
+    });
+  });
+
+  it("题目标签的角标是列表的题目数，不是题库的总数", async () => {
+    // 列表里当前筛选命中 42 道（题库详情里的总数是 2）。
+    api.loadQuestions.mockResolvedValue({ items: BANK_DETAIL.questions, total: 42 });
+    render(
+      <MemoryRouter initialEntries={["/banks/3?tab=questions"]}>
+        <Routes>
+          <Route path="/banks/:bankId" element={<BankWorkbenchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("TCP 属于哪一层协议？")).toBeInTheDocument();
+    });
+
+    const tab = screen.getByRole("tab", { name: /题目/ });
+    expect(tab.textContent).toContain("42");
+    // 列表标题说的也是同一个数。
+    expect(screen.getByText("共 42 道")).toBeInTheDocument();
   });
 
   it("新建题目用服务端的难度标签 ID 保存", async () => {

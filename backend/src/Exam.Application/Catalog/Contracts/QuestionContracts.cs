@@ -65,10 +65,21 @@ public sealed record QuestionBankSummaryDto(long Id, string Name, string? Descri
 public sealed record QuestionBankDetailDto(
     QuestionBankSummaryDto Bank,
     IReadOnlyList<QuestionSummaryDto> Questions,
-    QuestionBankStatistics Statistics);
+    QuestionPoolStatistics Statistics);
 
-/// <summary>题库统计：按状态与题型拆分。</summary>
-public sealed record QuestionBankStatistics(
+/// <summary>
+/// 题目池统计：按状态与题型拆分。
+/// <para>
+/// 范围可以是某个题库，也可以是全部题目（不带题库 ID 时）——
+/// 两个范围用的是同一套口径，所以题库详情里的统计与题目池统计永远对得上。
+/// </para>
+/// <para>
+/// 题量三态统计的是范围内的全部题目；
+/// 客观 / 主观的**题量与分值只统计已发布题**——它们回答的是
+/// 「这些题现在能组进卷里多少分」，草稿题还不算数。
+/// </para>
+/// </summary>
+public sealed record QuestionPoolStatistics(
     int Total,
     int Draft,
     int Published,

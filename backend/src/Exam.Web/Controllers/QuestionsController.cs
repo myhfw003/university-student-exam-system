@@ -27,6 +27,7 @@ public sealed class QuestionsController : ControllerBase
         [FromQuery] long? bankId,
         [FromQuery] string? type,
         [FromQuery] string? status,
+        [FromQuery] string? source,
         [FromQuery] long[]? tagIds = null,
         [FromQuery] bool includeDescendants = true,
         [FromQuery] string? matchMode = null,
@@ -42,6 +43,7 @@ public sealed class QuestionsController : ControllerBase
                 bankId,
                 type,
                 status,
+                source,
                 tagIds,
                 includeDescendants,
                 matchMode,
@@ -52,6 +54,19 @@ public sealed class QuestionsController : ControllerBase
                 sortBy,
                 sortDir),
             cancellationToken);
+
+    /// <summary>题目池统计（按状态与题型拆分）。</summary>
+    /// <remarks>
+    /// 不带 bankId 就是全部题目；带上就是该题库里的题。
+    /// 与题目列表同一套范围口径，工作台上的数字与列表永远对得上。
+    /// </remarks>
+    [HttpGet("statistics")]
+    [Authorize(Policy = PermissionCatalog.QuestionRead)]
+    [ProducesResponseType(typeof(QuestionPoolStatistics), StatusCodes.Status200OK)]
+    public async Task<QuestionPoolStatistics> Statistics(
+        [FromQuery] long? bankId,
+        CancellationToken cancellationToken = default) =>
+        await _mediator.Send(new GetQuestionStatisticsQuery(bankId), cancellationToken);
 
     /// <summary>可用筛选项。</summary>
     [HttpGet("filters")]

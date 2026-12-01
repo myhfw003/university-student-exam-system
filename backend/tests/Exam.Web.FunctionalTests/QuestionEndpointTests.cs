@@ -290,6 +290,82 @@ public sealed class QuestionEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 题目池统计_题库范围与全局范围都对得上()
+    {
+        await LoginAsync();
+
+        var publishedId = await CreateSingleQuestionAsync("Q-2026-00020");
+        var draftId = await CreateSingleQuestionAsync("Q-2026-00021");
+        await _client.PostAsync($"/api/v1/questions/{publishedId}/publish", null);
+
+        var bankResponse = await _client.PostAsJsonAsync(
+            "/api/v1/question-banks",
+            new { name = "统计口径题库" });
+        bankResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var bankId = (await bankResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("bank").GetProperty("id").GetInt64();
+
+        var added = await _client.PostAsJsonAsync(
+            $"/api/v1/question-banks/{bankId}/items",
+            new { questionIds = new[] { publishedId, draftId } });
+        added.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // 题库范围：三态计数是这个题库里的题。
+        var scoped = await _client.GetAsync($"/api/v1/questions/statistics?bankId={bankId}");
+        scoped.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var scopedBody = await scoped.Content.ReadFromJsonAsync<JsonElement>();
+        scopedBody.GetProperty("total").GetInt32().ShouldBe(2);
+        scopedBody.GetProperty("published").GetInt32().ShouldBe(1);
+        scopedBody.GetProperty("draft").GetInt32().ShouldBe(1);
+        scopedBody.GetProperty("disabled").GetInt32().ShouldBe(0);
+
+        // 客观分值只算已发布题（草稿题还不算数）。
+        scopedBody.GetProperty("objectiveCount").GetInt32().ShouldBe(1);
+        scopedBody.GetProperty("objectiveScore").GetDecimal().ShouldBe(5m);
+        scopedBody.GetProperty("subjectiveScore").GetDecimal().ShouldBe(0m);
+
+        // 题库详情里的统计是同一套口径，两个数字必须一致。
+        var detail = await _client.GetAsync($"/api/v1/question-banks/{bankId}");
+        var detailBody = await detail.Content.ReadFromJsonAsync<JsonElement>();
+        detailBody.GetProperty("statistics").GetProperty("total").GetInt32()
+            .ShouldBe(scopedBody.GetProperty("total").GetInt32());
+        detailBody.GetProperty("statistics").GetProperty("published").GetInt32()
+            .ShouldBe(scopedBody.GetProperty("published").GetInt32());
+        detailBody.GetProperty("statistics").GetProperty("objectiveScore").GetDecimal()
+            .ShouldBe(scopedBody.GetProperty("objectiveScore").GetDecimal());
+
+        // 全局范围：全部题目（含没挂到任何题库上的题）。
+        var global = await _client.GetAsync("/api/v1/questions/statistics");
+        global.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var globalBody = await global.Content.ReadFromJsonAsync<JsonElement>();
+        globalBody.GetProperty("total").GetInt32().ShouldBeGreaterThanOrEqualTo(2);
+        globalBody.GetProperty("published").GetInt32().ShouldBeGreaterThanOrEqualTo(1);
+    }
+
+    [Fact]
+    public async Task 题目列表_按来源过滤()
+    {
+        await LoginAsync();
+
+        await CreateSingleQuestionAsync("Q-2026-00022");
+
+        var manual = await _client.GetAsync("/api/v1/questions?source=manual");
+        manual.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await manual.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("total").GetInt32().ShouldBe(1);
+
+        // 导入与 AI 生成的题这时一道都没有。
+        var imported = await _client.GetAsync("/api/v1/questions?source=import");
+        imported.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await imported.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("total").GetInt32().ShouldBe(0);
+
+        // 取值不合法要报业务错误，不能当「不限」糊弄过去。
+        var bogus = await _client.GetAsync("/api/v1/questions?source=bogus");
+        bogus.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
+    }
+
+    [Fact]
     public async Task 上传附件_白名单内的图片可以上传并挂到题目上()
     {
         await LoginAsync();

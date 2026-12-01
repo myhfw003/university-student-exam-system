@@ -1,3 +1,4 @@
+using Exam.Application.Catalog.Contracts;
 using Exam.Domain.Catalog;
 
 namespace Exam.Application.Common.Interfaces;
@@ -10,6 +11,9 @@ public sealed record QuestionSearchCriteria
     public QuestionType? Type { get; init; }
 
     public QuestionStatus? Status { get; init; }
+
+    /// <summary>来源过滤（导入 / AI 生成 / 手工录入）。</summary>
+    public QuestionSource? Source { get; init; }
 
     /// <summary>标签过滤（不含难度维度）。</summary>
     public IReadOnlyList<long> TagIds { get; init; } = [];
@@ -54,6 +58,17 @@ public interface IQuestionRepository
         CancellationToken cancellationToken = default);
 
     Task<int> CountAsync(QuestionSearchCriteria criteria, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 题目池统计：按状态与题型拆分。
+    /// <para>
+    /// 题库 ID 为空时统计**全部题目**（含没挂到任何题库上的题）；
+    /// 给了题库 ID 就只统计该题库里的题。
+    /// </para>
+    /// </summary>
+    Task<QuestionPoolStatistics> GetStatisticsAsync(
+        long? bankId,
+        CancellationToken cancellationToken = default);
 
     /// <summary>取回题目的完整视图（含子结构），用于详情响应。</summary>
     Task<IReadOnlyList<Question>> GetByIdsAsync(

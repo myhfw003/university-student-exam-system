@@ -16,6 +16,7 @@ public sealed record ListQuestionsQuery(
     long? BankId,
     string? Type,
     string? Status,
+    string? Source,
     IReadOnlyList<long>? TagIds,
     bool IncludeDescendants,
     string? MatchMode,
@@ -47,6 +48,7 @@ public sealed class ListQuestionsHandler : IRequestHandler<ListQuestionsQuery, Q
             BankId = request.BankId,
             Type = ParseType(request.Type),
             Status = ParseStatus(request.Status),
+            Source = ParseSource(request.Source),
             TagIds = request.TagIds ?? [],
             IncludeDescendants = request.IncludeDescendants,
             MatchMode = ParseMatchMode(request.MatchMode),
@@ -85,6 +87,27 @@ public sealed class ListQuestionsHandler : IRequestHandler<ListQuestionsQuery, Q
 
         return QuestionStatuses.FromStorage(status)
             ?? throw new BusinessRuleException("题目状态取值不合法。");
+    }
+
+    /// <summary>
+    /// 来源取值。
+    /// <para>
+    /// `ai` 是前端口径，服务端存的是 `generated`——两个都收。
+    /// </para>
+    /// </summary>
+    private static QuestionSource? ParseSource(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return null;
+        }
+
+        return QuestionSources.FromStorage(source)
+            ?? source.ToLowerInvariant() switch
+            {
+                "ai" => QuestionSource.Generated,
+                _ => throw new BusinessRuleException("题目来源取值不合法。"),
+            };
     }
 
     private static TagMatchMode ParseMatchMode(string? matchMode)

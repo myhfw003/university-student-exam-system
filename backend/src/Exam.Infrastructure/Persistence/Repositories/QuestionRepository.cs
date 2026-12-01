@@ -1,3 +1,4 @@
+using Exam.Application.Catalog.Contracts;
 using Exam.Application.Common.Interfaces;
 using Exam.Domain.Catalog;
 using Exam.Infrastructure.Persistence;
@@ -101,6 +102,45 @@ public sealed class QuestionRepository : IQuestionRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<QuestionPoolStatistics> GetStatisticsAsync(
+        long? bankId,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<Question> query = _db.Questions.AsNoTracking();
+
+        if (bankId is not null)
+        {
+            // 题库范围：该题库里的题（走关联表，跟题目列表的筛法一致）。
+            var id = bankId.Value;
+            var bankQuestions = _db.Set<QuestionBankItem>()
+                .AsNoTracking()
+                .Where(i => i.BankId == id)
+                .Select(i => i.QuestionId);
+
+            query = query.Where(q => bankQuestions.Contains(q.Id));
+        }
+
+        // 只取统计要用的列：题干正文对计数与分值合计没用，不进内存。
+        var rows = await query
+            .Select(q => new { q.Status, q.Type, q.DefaultScore })
+            .ToListAsync(cancellationToken);
+
+        // 客观 / 主观只算已发布题：它们回答的是「现在能组进卷里多少分」。
+        var published = rows.Where(r => r.Status == QuestionStatus.Published).ToList();
+        var objective = published.Where(r => r.Type.IsObjective()).ToList();
+        var subjective = published.Where(r => !r.Type.IsObjective()).ToList();
+
+        return new QuestionPoolStatistics(
+            rows.Count,
+            rows.Count(r => r.Status == QuestionStatus.Draft),
+            published.Count,
+            rows.Count(r => r.Status == QuestionStatus.Disabled),
+            objective.Count,
+            Score.Sum(objective.Select(r => r.DefaultScore)),
+            subjective.Count,
+            Score.Sum(subjective.Select(r => r.DefaultScore)));
+    }
+
     private async Task<IQueryable<Question>> BuildQueryAsync(
         QuestionSearchCriteria criteria,
         CancellationToken cancellationToken)
@@ -117,6 +157,11 @@ public sealed class QuestionRepository : IQuestionRepository
         if (criteria.Status is not null)
         {
             query = query.Where(q => q.Status == criteria.Status.Value);
+        }
+
+        if (criteria.Source is not null)
+        {
+            query = query.Where(q => q.Source == criteria.Source.Value);
         }
 
         if (criteria.DifficultyTagIds.Count > 0)

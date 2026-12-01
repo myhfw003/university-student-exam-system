@@ -17,6 +17,7 @@ import {
   Field,
   Meter,
   PageHead,
+  Pagination,
   SearchInput,
   Segmented,
   SelectInput,
@@ -78,7 +79,8 @@ import {
   type ColumnMapping,
   type ParsedTable,
 } from "./importFile";
-import { useAdminBanks, useAdminQuestions, type AdminBankRow } from "./useAdminBanks";
+import { useAdminBanks, useAdminQuestions } from "./useAdminBanks";
+import { usePoolStatistics } from "./usePoolStatistics";
 import { fetchImportBatchDetail, useImportBatches } from "./useImportBatches";
 
 /** 工作台标签页。 */
@@ -131,39 +133,6 @@ function toPreviewRow(row: ImportRow): ImportRowView {
   };
 }
 
-/**
- * 题库统计。
- *
- * 跨库视图（`__all__`）把各题库的统计加起来——真实后端的统计在题库详情里，
- * 逐库取回后汇总；不在任何题库里的题目不计入（跨库合计是各题库之和）。
- */
-function statsOf(bankId: string, banks: AdminBankRow[]) {
-  if (bankId && bankId !== "__all__") {
-    const bank = banks.find((b) => b.id === bankId);
-    return (
-      bank?.stats ?? {
-        total: 0,
-        published: 0,
-        draft: 0,
-        disabled: 0,
-        objective: 0,
-        subjective: 0,
-      }
-    );
-  }
-  return banks.reduce(
-    (acc, bank) => ({
-      total: acc.total + bank.stats.total,
-      published: acc.published + bank.stats.published,
-      draft: acc.draft + bank.stats.draft,
-      disabled: acc.disabled + bank.stats.disabled,
-      objective: acc.objective + bank.stats.objective,
-      subjective: acc.subjective + bank.stats.subjective,
-    }),
-    { total: 0, published: 0, draft: 0, disabled: 0, objective: 0, subjective: 0 },
-  );
-}
-
 /** 题库工作台。 */
 export function BankWorkbenchPage() {
   const { bankId = "__all__" } = useParams();
@@ -187,7 +156,11 @@ export function BankWorkbenchPage() {
   const { batches: importBatches, refresh: refreshImportBatches } = useImportBatches();
   const bank = banks.find((b) => b.id === bankId) ?? null;
   const title = !bankId || bankId === "__all__" ? "全部题库" : (bank?.name ?? "全部题库");
-  const stats = statsOf(bankId, banks);
+  // 跨库视图：统计范围是全部题目；题库视图：只算这个题库。
+  const isAllBanks = !bankId || bankId === "__all__";
+  // 统计口径跟着视图走：题库工作台算这个题库，跨库视图算全部题目。
+  // 与下面的题目列表同一范围，所以「已发布」与列表里的道数对得上。
+  const { stats, globalStats, refresh: refreshStats } = usePoolStatistics(bankId);
 
   // 题目筛选。
   // 取值用数据层的口径（all 表示不限），标签只是显示文案：
@@ -207,6 +180,12 @@ export function BankWorkbenchPage() {
   const [sourceFilter, setSourceFilter] = useState("全部");
   const [picked, setPicked] = useState<string[]>([]);
 
+  // 列表分页：题目可能成千上万，一页放不下。
+  const [questionPage, setQuestionPage] = useState(1);
+  const [questionSize, setQuestionSize] = useState(50);
+  const [candidatePage, setCandidatePage] = useState(1);
+  const [candidateSize, setCandidateSize] = useState(50);
+
   // 题目列表：过滤在服务端（题目可能成千上万）。
   const questionQuery = useAdminQuestions({
     bankId,
@@ -216,7 +195,11 @@ export function BankWorkbenchPage() {
     tagIds: tagFilter,
     includeDescendants: tagIncludeDescendants,
     matchMode: tagMatchMode,
-    enabled: tab === "questions",
+    page: questionPage,
+    size: questionSize,
+    // 一直取：标签页上的「题目 N」角标要随时是准的
+    // （切到别的标签页时角标还在，不能显示成 0）。
+    enabled: true,
   });
   const candidateQuery = useAdminQuestions({
     // 候选题队列是**全局**的：导入采纳的题还没挂到任何题库上，
@@ -224,11 +207,23 @@ export function BankWorkbenchPage() {
     bankId: "__all__",
     status: "draft",
     type: "all",
+    // 来源筛选交给服务端：题目多的时候不能只筛当前这一页。
+    source: sourceFilter === "全部" ? "all" : sourceFilter,
     keyword: "",
     tagIds: [],
+    page: candidatePage,
+    size: candidateSize,
     // 一直取：标签页上的「候选题 N」要随时是准的。
     enabled: true,
   });
+
+  // 换筛选条件就回到第一页：停在旧页码上会看到一张空表。
+  useEffect(() => {
+    setQuestionPage(1);
+  }, [statusFilter, typeFilter, keyword, tagFilter, tagIncludeDescendants, tagMatchMode]);
+  useEffect(() => {
+    setCandidatePage(1);
+  }, [sourceFilter]);
 
   // 批量操作结果（逐条列出成功与失败原因，FR-CAT-04）。
   const [batchResult, setBatchResult] = useState<{
@@ -292,16 +287,8 @@ export function BankWorkbenchPage() {
 
   /* ----------------------------------------------------------- 候选题列表 */
 
-  const candidateAll = candidateQuery.questions;
-
-  const candidateList = useMemo(
-    () =>
-      candidateAll.filter((q) => {
-        if (sourceFilter !== "全部" && (q.source ?? "manual") !== sourceFilter) return false;
-        return true;
-      }),
-    [candidateAll, sourceFilter],
-  );
+  // 来源筛选在服务端做，这里拿到的就是当前这一页。
+  const candidateList = candidateQuery.questions;
 
   /* ----------------------------------------------------------- 内容生产 */
 
@@ -667,6 +654,8 @@ export function BankWorkbenchPage() {
                 toast.ok(`已生成 ${summary.succeeded} 道候选题，请到候选题队列审核`);
               }
               candidateQuery.refresh();
+              // 新增了草稿候选题，统计（草稿候选题）要跟着变。
+              refreshStats();
             },
           },
           controller.signal,
@@ -715,6 +704,8 @@ export function BankWorkbenchPage() {
         setBatchId("");
         setServerImport(null);
         candidateQuery.refresh();
+        // 采纳出来的是草稿候选题，统计要跟着变。
+        refreshStats();
         // 批次状态变了（已采纳），列表要跟着更新。
         refreshImportBatches();
       } catch (error) {
@@ -784,6 +775,8 @@ export function BankWorkbenchPage() {
   const handleStatus = async (question: Question, status: Question["status"]) => {
     try {
       await questionQuery.setStatus(question.id, status);
+      // 状态变了，已发布 / 已停用的道数要跟着变。
+      refreshStats();
       toast.ok(
         status === "published"
           ? `题目 ${question.code ?? question.id} 已发布`
@@ -806,6 +799,10 @@ export function BankWorkbenchPage() {
       return;
     }
     const result = await candidateQuery.batchStatus(picked, "published");
+    // 候选题发布了：已发布的道数要跟着变，
+    // 题目列表（默认只看已发布）与它的角标也要跟着变。
+    refreshStats();
+    questionQuery.refresh();
     setBatchResult({
       action: "发布",
       changed: result.changed,
@@ -830,6 +827,8 @@ export function BankWorkbenchPage() {
 
   const confirmBatchDiscard = async () => {
     const result = await candidateQuery.discardMany(picked);
+    // 丢弃的是草稿，草稿候选题的道数要跟着变。
+    refreshStats();
     setPendingBatchDiscard(null);
     setBatchResult({
       action: "丢弃",
@@ -845,7 +844,8 @@ export function BankWorkbenchPage() {
   };
 
   const tabs: Array<{ value: WorkbenchTab; label: string; badge?: number }> = [
-    { value: "questions", label: "题目", badge: stats.total },
+    // 角标是**当前筛选下**的题目数：与标签页里列出来的道数一致。
+    { value: "questions", label: "题目", badge: questionQuery.total },
     { value: "candidates", label: "候选题", badge: candidateQuery.total },
     { value: "produce", label: "内容生产" },
   ];
@@ -879,10 +879,17 @@ export function BankWorkbenchPage() {
       />
 
       <div className="stat-row" style={{ marginBottom: "var(--sp-4)" }}>
-        <Stat label="已发布" value={stats.published} unit="道" hint="可被组卷引用" />
+        {/* 统计的范围跟着视图走：题库工作台算这个题库，跨库视图算全部题目。
+            下面的题目列表取的是同一个范围，所以这几个数字跟列表对得上。 */}
+        <Stat
+          label="已发布"
+          value={stats.published}
+          unit="道"
+          hint={isAllBanks ? "全部题目，可被组卷引用" : "本库已发布，可被组卷引用"}
+        />
         {/* 候选题是全局的（导入采纳的题还没挂到任何题库上）：
-            这里跟候选题队列用同一个数，别一个说 0 一个说 10。 */}
-        <Stat label="草稿候选题" value={candidateQuery.total} unit="道" hint="待审核发布" />
+            这里看的是整个待审核队列，不看当前题库。 */}
+        <Stat label="草稿候选题" value={globalStats.draft} unit="道" hint="待审核发布" />
         <Stat label="已停用" value={stats.disabled} unit="道" hint="可恢复为已发布" />
         <Stat label="客观题分值" value={stats.objective} unit="分" hint="单选 / 多选 / 判断" />
         <Stat label="主观题分值" value={stats.subjective} unit="分" hint="简答 / 综合操作" />
@@ -901,7 +908,7 @@ export function BankWorkbenchPage() {
         <section className="card">
           <div className="card-head">
             <h2 className="card-title">题目</h2>
-            <span className="text-sm text-3">{questionList.length} 道</span>
+            <span className="text-sm text-3">共 {questionQuery.total} 道</span>
           </div>
           <div className="card-body">
             <div className="row" style={{ marginBottom: "var(--sp-3)" }}>
@@ -1045,6 +1052,19 @@ export function BankWorkbenchPage() {
               </table>
             </div>
           </div>
+          <div className="card-body">
+            <Pagination
+              page={questionPage}
+              pageSize={questionSize}
+              total={questionQuery.total}
+              onPageChange={setQuestionPage}
+              onPageSizeChange={(next) => {
+                setQuestionSize(next);
+                setQuestionPage(1);
+              }}
+              label="题目分页"
+            />
+          </div>
         </section>
       ) : null}
 
@@ -1184,6 +1204,19 @@ export function BankWorkbenchPage() {
                 </tbody>
               </table>
             </div>
+          </div>
+          <div className="card-body">
+            <Pagination
+              page={candidatePage}
+              pageSize={candidateSize}
+              total={candidateQuery.total}
+              onPageChange={setCandidatePage}
+              onPageSizeChange={(next) => {
+                setCandidateSize(next);
+                setCandidatePage(1);
+              }}
+              label="候选题分页"
+            />
           </div>
         </section>
       ) : null}
@@ -1751,7 +1784,12 @@ export function BankWorkbenchPage() {
         open={editorOpen}
         question={editingQuestion}
         onClose={() => setEditorOpen(false)}
-        onSave={questionQuery.save}
+        onSave={async (question) => {
+          const saved = await questionQuery.save(question);
+          // 新建 / 改题都会动统计（题量与分值）。
+          refreshStats();
+          return saved;
+        }}
         catalogTags={tags}
       />
 
@@ -1771,6 +1809,8 @@ export function BankWorkbenchPage() {
           void (async () => {
             try {
               await questionQuery.remove(pendingDelete.id);
+              // 题目没了，统计要跟着变。
+              refreshStats();
               toast.ok(`已删除题目 ${pendingDelete.code ?? pendingDelete.id}`);
             } catch (error) {
               toast.error(error instanceof Error ? error.message : "删除失败");

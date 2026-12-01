@@ -179,6 +179,8 @@ export async function loadQuestions(
     bankId?: string | undefined;
     type?: string | undefined;
     status?: string | undefined;
+    /** 来源过滤：前端口径（manual / import / ai），发出去前转成服务端存的值。 */
+    source?: string | undefined;
     tagIds?: string[] | undefined;
     /** 是否把子标签也算命中；不传则用服务端默认（开启）。 */
     includeDescendants?: boolean | undefined;
@@ -197,6 +199,8 @@ export async function loadQuestions(
       ...(params.bankId ? { bankId: params.bankId } : {}),
       ...(params.type && params.type !== "all" ? { type: params.type } : {}),
       ...(params.status && params.status !== "all" ? { status: params.status } : {}),
+      // 来源：前端口径叫 `ai`，服务端存的是 `generated`。
+      ...(params.source && params.source !== "all" ? { source: toSourceStorage(params.source) } : {}),
       // 标签 ID 走重复参数：服务端的 `long[]` 只认 `tagIds=1&tagIds=2`，
       // 逗号分隔会被判成非法值。
       ...(params.tagIds?.length ? { tagIds: params.tagIds } : {}),
@@ -409,6 +413,11 @@ export async function getQuestionAttachmentUrl(
 
 /* ------------------------------------------------------------------ 题库 */
 
+/** 前端口径的来源 → 服务端存储值。 */
+function toSourceStorage(source: string): string {
+  return source === "ai" ? "generated" : source;
+}
+
 /** 题库摘要。 */
 export interface AdminBank {
   id: string;
@@ -460,7 +469,6 @@ export async function loadBank(
 /** 题库详情 DTO → 前端口径。 */
 export function toBankDetail(dto: Dto): AdminBankDetail {
   const bank = (dto.bank ?? {}) as Dto;
-  const stats = (dto.statistics ?? {}) as Dto;
   return {
     bank: {
       id: str(bank.id),
@@ -471,17 +479,39 @@ export function toBankDetail(dto: Dto): AdminBankDetail {
     questions: Array.isArray(dto.questions)
       ? (dto.questions as Dto[]).map(toQuestionSummary)
       : [],
-    statistics: {
-      total: num(stats.total),
-      draft: num(stats.draft),
-      published: num(stats.published),
-      disabled: num(stats.disabled),
-      objectiveCount: num(stats.objectiveCount),
-      objectiveScore: num(stats.objectiveScore),
-      subjectiveCount: num(stats.subjectiveCount),
-      subjectiveScore: num(stats.subjectiveScore),
-    },
+    statistics: toBankStats(dto.statistics as Dto | undefined),
   };
+}
+
+/** 统计 DTO → 前端口径。 */
+export function toBankStats(dto: Dto | undefined): AdminBankStats {
+  const stats = (dto ?? {}) as Dto;
+  return {
+    total: num(stats.total),
+    draft: num(stats.draft),
+    published: num(stats.published),
+    disabled: num(stats.disabled),
+    objectiveCount: num(stats.objectiveCount),
+    objectiveScore: num(stats.objectiveScore),
+    subjectiveCount: num(stats.subjectiveCount),
+    subjectiveScore: num(stats.subjectiveScore),
+  };
+}
+
+/**
+ * 读取题目池统计。
+ *
+ * 不带 `bankId` 是**全部题目**（含没挂到任何题库上的题）；
+ * 带上就是该题库里的题。口径与题目列表一致：工作台上的数字跟列表对得上。
+ */
+export async function loadQuestionStatistics(
+  params: { bankId?: string | undefined } = {},
+  client: QuestionClient = httpClient,
+): Promise<AdminBankStats> {
+  const res = await client.get<Dto>(`${ENDPOINTS.catalog.questions}/statistics`, {
+    query: params.bankId ? { bankId: params.bankId } : {},
+  });
+  return toBankStats(res);
 }
 
 /** 新建题库。 */

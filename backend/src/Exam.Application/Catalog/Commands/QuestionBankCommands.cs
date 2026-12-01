@@ -316,13 +316,16 @@ public static class QuestionBankDtoFactory
     {
         var ordered = questions.OrderBy(q => q.Code, StringComparer.Ordinal).ToList();
 
-        var objective = ordered.Where(q => q.Type.IsObjective()).ToList();
-        var subjective = ordered.Where(q => !q.Type.IsObjective()).ToList();
+        // 客观 / 主观只统计已发布题：它们回答的是「现在能组进卷里多少分」。
+        // 与题目池统计（GetQuestionStatisticsQuery）同一口径，两个数字才对得上。
+        var published = ordered.Where(q => q.Status == QuestionStatus.Published).ToList();
+        var objective = published.Where(q => q.Type.IsObjective()).ToList();
+        var subjective = published.Where(q => !q.Type.IsObjective()).ToList();
 
-        var statistics = new QuestionBankStatistics(
+        var statistics = new QuestionPoolStatistics(
             ordered.Count,
             ordered.Count(q => q.Status == QuestionStatus.Draft),
-            ordered.Count(q => q.Status == QuestionStatus.Published),
+            published.Count,
             ordered.Count(q => q.Status == QuestionStatus.Disabled),
             objective.Count,
             Score.Sum(objective.Select(q => q.DefaultScore)),

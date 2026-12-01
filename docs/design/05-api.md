@@ -262,6 +262,7 @@ CSV 列定义：`account`（必填，登录账号）、`name`（必填，姓名�
 | POST | `/questions/batch-status` | `question:publish` | 批量状态变更 |
 | POST | `/questions/attachments` | `question:write` | 上传附件（multipart） |
 | GET | `/questions/filters` | `question:read` | 可用筛选项（题库、题型、标签、难度的取值集合） |
+| GET | `/questions/statistics` | `question:read` | 题目池统计（三态计数与客观 / 主观分值）；带 `bankId` 只算该题库 |
 | GET | `/question-banks` | `bank:read` | |
 | POST | `/question-banks` | `bank:write` | |
 | GET | `/question-banks/{id}` | `bank:read` | 详情与统计 |
@@ -277,12 +278,25 @@ CSV 列定义：`account`（必填，登录账号）、`name`（必填，姓名�
 | `bankId` | 题库筛选 |
 | `type` | 题型 |
 | `status` | `draft` / `published` / `disabled` |
+| `source` | `manual` / `import` / `generated`（`ai` 是前端口径，服务端也认） |
 | `tagIds` | 标签 ID 列表，**重复参数**：`tagIds=1&tagIds=2` |
 | `includeDescendants` | 是否含子标签，默认 `true` |
 | `matchMode` | `any` / `all`，默认 `any` |
 | `difficultyTagIds` | 难度筛选 |
 | `keyword` | 题号或题干 |
 | `page` / `size` / `sortBy` / `sortDir` | 分页排序 |
+
+**`GET /questions/statistics` 查询参数与口径**
+
+| 参数 | 说明 |
+|---|---|
+| `bankId` | 题库筛选；不带就是**全部题目**（含没挂到任何题库上的题） |
+
+口径（题库详情里的统计是同一套）：
+
+- `total` / `draft` / `published` / `disabled`：范围内全部题目的三态计数；
+- `objectiveCount` / `objectiveScore` / `subjectiveCount` / `subjectiveScore`：
+  只统计**已发布**题——它们回答的是「现在能组进卷里多少分」。
 
 **`POST /questions` 请求体**
 
