@@ -78,8 +78,10 @@ PG 侧 `listen_addresses='*'`，`pg_hba.conf` 放行 `172.16.0.0/12`（覆盖 do
        proxy_set_header X-Forwarded-Proto $scheme;
        proxy_buffering off;
        proxy_cache off;
-       proxy_read_timeout 300s;
-       proxy_send_timeout 300s;
+       # AI 生成整批可能好几分钟（推理模型出 10 道综合题实测约 215 秒），
+       # 超时给小了代理会先掐断，浏览器只看到「连接中断」。
+       proxy_read_timeout 600s;
+       proxy_send_timeout 600s;
    }
    ```
    原有 nginx 里没有 `connection_upgrade` 这个 map，要在这个文件里自己定义

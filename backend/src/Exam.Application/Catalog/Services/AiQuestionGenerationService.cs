@@ -103,18 +103,117 @@ public sealed class AiQuestionGenerationService
             knowledgePoints);
 
         var now = _clock.UtcNow;
-        var scanner = new AiQuestionStreamScanner();
-        var index = 0;
-        var succeeded = 0;
-        var failed = 0;
-        long? firstQuestionId = null;
+        var outcome = new GenerationOutcome();
 
         try
         {
-            await foreach (var chunk in provider
-                .GenerateStreamAsync(request, model, cancellationToken)
-                .WithCancellation(cancellationToken))
+            await foreach (var evt in GenerateEventsAsync(
+                parameters,
+                provider,
+                model,
+                request,
+                difficulty,
+                bank,
+                now,
+                outcome,
+                cancellationToken))
             {
+                yield return evt;
+            }
+        }
+        finally
+        {
+            // 审计放在 finally 里：**出到一半失败也要留痕**。
+            // 题目是一道道落库的，中途失败时前面那几道已经在库里了——
+            // 不记这条审计，就成了「有几道题没人知道从哪来的」。
+            //
+            // 用 CancellationToken.None：请求被取消（客户端断开）时
+            // 审计仍要写完，否则正是最该留痕的情况反而没记录。
+            var summary = new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Name,
+                ["model"] = model,
+                ["type"] = parameters.Type.ToStorage(),
+                ["requested"] = parameters.Count,
+                ["succeeded"] = outcome.Succeeded,
+                ["failed"] = outcome.Failed,
+            };
+
+            if (outcome.Failure is not null)
+            {
+                summary["error"] = outcome.Failure;
+            }
+
+            await _audit.RecordAsync(
+                "ai.generate",
+                "question",
+                (outcome.FirstQuestionId ?? 0).ToString(),
+                summary,
+                CancellationToken.None);
+
+            // 审计记录要自己落库：流式端点绕过了 MediatR 的工作单元管道，
+            // 没人替它提交——不显式提交，这条「谁在什么时候生成了题」就丢了。
+            await _unitOfWork.SaveChangesAsync(CancellationToken.None);
+        }
+
+        yield return new AiGenerationCompletedEvent(
+            parameters.Count,
+            outcome.Succeeded,
+            outcome.Failed,
+            provider.Name,
+            provider.DisplayName,
+            model);
+    }
+
+    /// <summary>
+    /// 生成过程中的事件流：题目一道道来。
+    /// <para>
+    /// **自己拉枚举器**：为了把「模型服务报错」单独接住——
+    /// 迭代器里 try 带 catch 就不能 yield（CS1626），
+    /// 所以只把 <c>MoveNextAsync</c> 裹在 catch 里，yield 留在外面。
+    /// </para>
+    /// </summary>
+    private async IAsyncEnumerable<AiGenerationEvent> GenerateEventsAsync(
+        AiGenerationParameters parameters,
+        IQuestionGenerationProvider provider,
+        string model,
+        AiGenerationRequest request,
+        Tag difficulty,
+        QuestionBank? bank,
+        DateTimeOffset now,
+        GenerationOutcome outcome,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var scanner = new AiQuestionStreamScanner();
+        var index = 0;
+
+        var providerEnumerator = provider
+            .GenerateStreamAsync(request, model, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+
+        try
+        {
+            while (true)
+            {
+                string chunk;
+
+                try
+                {
+                    if (!await providerEnumerator.MoveNextAsync())
+                    {
+                        break;
+                    }
+
+                    chunk = providerEnumerator.Current;
+                }
+                catch (DomainException ex)
+                {
+                    // 失败原因要进审计：只看「出了 0 道题」是看不出所以然的，
+                    // 得知道是被长度上限截断、超时，还是模型服务报错。
+                    outcome.Failure = ex.Message;
+                    throw;
+                }
+
                 foreach (var json in scanner.Feed(chunk))
                 {
                     var (evt, ok) = await HandleQuestionAsync(
@@ -126,16 +225,7 @@ public sealed class AiQuestionGenerationService
                         now,
                         cancellationToken);
 
-                    if (ok)
-                    {
-                        succeeded++;
-                        firstQuestionId ??= (evt as AiQuestionReadyEvent)?.QuestionId;
-                    }
-                    else
-                    {
-                        failed++;
-                    }
-
+                    outcome.Count(ok, evt);
                     yield return evt;
                 }
             }
@@ -153,54 +243,14 @@ public sealed class AiQuestionGenerationService
                     now,
                     cancellationToken);
 
-                if (ok)
-                {
-                    succeeded++;
-                    firstQuestionId ??= (evt as AiQuestionReadyEvent)?.QuestionId;
-                }
-                else
-                {
-                    failed++;
-                }
-
+                outcome.Count(ok, evt);
                 yield return evt;
             }
         }
         finally
         {
-            // 审计放在 finally 里：**出到一半失败也要留痕**。
-            // 题目是一道道落库的，中途失败时前面那几道已经在库里了——
-            // 不记这条审计，就成了「有几道题没人知道从哪来的」。
-            //
-            // 用 CancellationToken.None：请求被取消（客户端断开）时
-            // 审计仍要写完，否则正是最该留痕的情况反而没记录。
-            await _audit.RecordAsync(
-                "ai.generate",
-                "question",
-                (firstQuestionId ?? 0).ToString(),
-                new Dictionary<string, object?>
-                {
-                    ["provider"] = provider.Name,
-                    ["model"] = model,
-                    ["type"] = parameters.Type.ToStorage(),
-                    ["requested"] = parameters.Count,
-                    ["succeeded"] = succeeded,
-                    ["failed"] = failed,
-                },
-                CancellationToken.None);
-
-            // 审计记录要自己落库：流式端点绕过了 MediatR 的工作单元管道，
-            // 没人替它提交——不显式提交，这条「谁在什么时候生成了题」就丢了。
-            await _unitOfWork.SaveChangesAsync(CancellationToken.None);
+            await providerEnumerator.DisposeAsync();
         }
-
-        yield return new AiGenerationCompletedEvent(
-            parameters.Count,
-            succeeded,
-            failed,
-            provider.Name,
-            provider.DisplayName,
-            model);
     }
 
     /// <summary>日志里记模型原文时的截断长度。</summary>
@@ -239,20 +289,36 @@ public sealed class AiQuestionGenerationService
         var (stem, stemProblems) = AiStemQuality.Check(draft.Draft.Stem);
         if (stemProblems.Count > 0)
         {
+            _logger.LogWarning(
+                "AI 产出的第 {Index} 题题干有问题：{Problems}",
+                index,
+                string.Join("；", stemProblems));
+
             return (new AiQuestionFailedEvent(index, string.Join("；", stemProblems)), false);
         }
 
         // 模型产的题走导入那套规则：不合法就不落库，并说清哪里不合法。
+        // 选项与评分步骤走**结构化**那条路：模型的提示里常有管道与换行，
+        // 拼成竖线分隔的文本再解析会把字段读错位（2026-12-02 公测机实测：
+        // 十道综合题全被判「步骤格式不正确」）。校验规则仍是同一份。
         var (parsed, errors) = QuestionImportParser.Parse(
-            AiDraftRowMapper.ToRow(draft.Draft with { Stem = stem }));
+            AiDraftRowMapper.ToRow(draft.Draft with { Stem = stem }),
+            AiDraftRowMapper.ToParts(draft.Draft));
 
         if (parsed is null)
         {
-            return (
-                new AiQuestionFailedEvent(
-                    index,
-                    string.Join("；", errors.Select(e => $"{e.Field}：{e.Reason}"))),
-                false);
+            // 校验没过也要留痕：只看「10 道未通过验证」是看不出所以然的。
+            // 2026-12-02 公测机上十道综合题全败，服务端日志里却什么也没有，
+            // 只能靠界面上的报错反推。
+            var reasons = string.Join("；", errors.Select(e => $"{e.Field}：{e.Reason}"));
+
+            _logger.LogWarning(
+                "AI 产出的第 {Index} 题没通过校验：{Reasons}。题干：{Stem}",
+                index,
+                reasons,
+                Truncate(draft.Draft.Stem));
+
+            return (new AiQuestionFailedEvent(index, reasons), false);
         }
 
         var code = await NextCodeAsync(now, index, cancellationToken);
@@ -273,6 +339,11 @@ public sealed class AiQuestionGenerationService
         }
         catch (QuestionValidationException ex)
         {
+            _logger.LogWarning(
+                "AI 产出的第 {Index} 题过不了发布校验：{Reason}",
+                index,
+                Describe(ex));
+
             return (new AiQuestionFailedEvent(index, Describe(ex)), false);
         }
 
@@ -410,4 +481,34 @@ public sealed class AiQuestionGenerationService
             "；",
             ex.Errors.SelectMany(e => e.Value.Select(reason => $"{e.Key}：{reason}")));
     }
+    /// <summary>这一轮生成的账：出了几道、失败几道、为什么失败。</summary>
+    private sealed class GenerationOutcome
+    {
+        /// <summary>落库成功几道。</summary>
+        public int Succeeded { get; private set; }
+
+        /// <summary>没过校验几道。</summary>
+        public int Failed { get; private set; }
+
+        /// <summary>第一道落库的题的主键（审计用它当目标）。</summary>
+        public long? FirstQuestionId { get; private set; }
+
+        /// <summary>失败原因（模型服务报错、被长度上限截断、超时……）。</summary>
+        public string? Failure { get; set; }
+
+        /// <summary>记一道题的结果。</summary>
+        public void Count(bool ok, AiGenerationEvent evt)
+        {
+            if (ok)
+            {
+                Succeeded++;
+                FirstQuestionId ??= (evt as AiQuestionReadyEvent)?.QuestionId;
+            }
+            else
+            {
+                Failed++;
+            }
+        }
+    }
+
 }

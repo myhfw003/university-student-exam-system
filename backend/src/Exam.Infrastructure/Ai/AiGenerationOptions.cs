@@ -1,3 +1,5 @@
+using Exam.Domain.Catalog;
+
 namespace Exam.Infrastructure.Ai;
 
 /// <summary>
@@ -20,6 +22,16 @@ public sealed class AiGenerationOptions
 
     /// <summary>供应商配置：名字 → 配置。</summary>
     public Dictionary<string, AiProviderOptions> Providers { get; set; } = [];
+
+    /// <summary>
+    /// 流式生成的**心跳间隔**（秒）。
+    /// <para>
+    /// 模型思考期间一道题都出不来，流是「哑」的——界面上的空闲超时
+    /// （前端 120 秒）会先一步掐断，老师看到的就是「没反应」。
+    /// 每隔这么久推一条心跳，告诉界面「还在算」。
+    /// </para>
+    /// </summary>
+    public int HeartbeatSeconds { get; set; } = 15;
 }
 
 /// <summary>单个供应商的配置。</summary>
@@ -43,8 +55,34 @@ public sealed class AiProviderOptions
     /// <summary>采样温度。</summary>
     public double Temperature { get; set; } = 0.7;
 
-    /// <summary>单次生成的最大 token 数。</summary>
-    public int MaxTokens { get; set; } = 8192;
+    /// <summary>
+    /// 单次生成的**基础** token 预算（<c>max_tokens</c>）。
+    /// <para>
+    /// **别把它当成「答案能写多少」**：推理模型（MiniMax M3.1-Flash）
+    /// 先写一长段思考才开始写答案，思考也算在这个预算里。
+    /// 实测出 10 道综合题，思考就要一万八千 token——
+    /// 预算给 8192 的话，答案一个字都吐不出来（2026-12-02 公测机实测）。
+    /// </para>
+    /// </summary>
+    public int MaxTokens { get; set; } = 32768;
+
+    /// <summary>
+    /// 每**多一道题**追加的 token 预算。
+    /// <para>
+    /// 题越多，模型的思考越长、答案也越长，所以预算要随题量长。
+    /// 设成 0 就退回「不管出几道题都用同一个预算」。
+    /// </para>
+    /// </summary>
+    public int MaxTokensPerQuestion { get; set; } = 4096;
+
+    /// <summary>
+    /// 预算上限。
+    /// <para>
+    /// 供应商对 <c>max_tokens</c> 有自己的上限（MiniMax M3.1-Flash 是 524288），
+    /// 越过会被拒；这里再压一道，别去顶人家的天花板。
+    /// </para>
+    /// </summary>
+    public int MaxTokensCap { get; set; } = AiTokenBudget.HardCap;
 
     /// <summary>
     /// 调用超时（秒）。

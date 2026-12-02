@@ -186,6 +186,39 @@ describe("generateAiQuestionsStream · 消费 SSE", () => {
     expect(errors).toEqual([{ errorCode: 27102, message: "调用 MiniMax 返回 500。" }]);
   });
 
+  it("心跳事件报出已等待的秒数", async () => {
+    // 推理模型要想一阵子才吐第一道题，这期间服务端定时推心跳：
+    // 界面据此说「还在想，已等了多久」，而不是干等着像卡死。
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'event: progress\ndata: {"elapsedSeconds":15,"delivered":0,"requested":10}\n\n',
+        'event: progress\ndata: {"elapsedSeconds":30,"delivered":0,"requested":10}\n\n',
+        questionEvent(1, 101),
+        doneEvent(),
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ticks: number[] = [];
+
+    await generateAiQuestionsStream(
+      {
+        provider: "minimax",
+        model: "MiniMax-M3.1-Flash",
+        count: 10,
+        type: "single",
+        difficultyTagId: "12",
+        tagIds: [],
+        prompt: "出题",
+      },
+      {
+        onProgress: (progress) => ticks.push(progress.elapsedSeconds),
+      },
+    );
+
+    expect(ticks).toEqual([15, 30]);
+  });
+
   it("响应不是 2xx 时抛错，并说清是哪个字段不合法", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: false,

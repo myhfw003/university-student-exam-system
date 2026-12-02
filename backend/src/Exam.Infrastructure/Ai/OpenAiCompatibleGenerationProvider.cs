@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Exam.Application.Catalog.Services;
 using Exam.Application.Common.Exceptions;
+using Exam.Domain.Catalog;
 
 namespace Exam.Infrastructure.Ai;
 
@@ -28,6 +29,19 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
     private readonly string _name;
     private readonly AiProviderOptions _options;
     private readonly HttpClient _client;
+
+    /// <summary>
+    /// 这次请求的输出预算。
+    /// <para>
+    /// 随题量长：题越多，模型的思考越长、答案也越长。
+    /// </para>
+    /// </summary>
+    private int ResolveMaxTokens(int count) =>
+        AiTokenBudget.Resolve(
+            _options.MaxTokens,
+            _options.MaxTokensPerQuestion,
+            _options.MaxTokensCap,
+            count);
 
     public OpenAiCompatibleGenerationProvider(
         string name,
@@ -64,14 +78,27 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
 
         var body = await SendAsync(message, cancellationToken);
 
-        var content = ExtractContent(body, DisplayName);
+        var parsed = ExtractContent(body, DisplayName);
+        var maxTokens = ResolveMaxTokens(request.Count);
 
-        if (string.IsNullOrWhiteSpace(content))
+        if (string.IsNullOrWhiteSpace(parsed.Content))
         {
+            // 空正文但收尾原因是 length = 输出被长度上限掐断：
+            // 推理模型把预算全花在思考上，答案一个字都没写。
+            if (string.Equals(parsed.FinishReason, "length", StringComparison.Ordinal))
+            {
+                throw new AiGenerationFailedException(TruncationMessage(maxTokens, parsed.ReasoningTokens));
+            }
+
             throw new AiGenerationFailedException($"{DisplayName} 没有返回内容。");
         }
 
-        return new AiGenerationResult(content, model, _name);
+        if (string.Equals(parsed.FinishReason, "length", StringComparison.Ordinal))
+        {
+            throw new AiGenerationFailedException(TruncationMessage(maxTokens, parsed.ReasoningTokens));
+        }
+
+        return new AiGenerationResult(parsed.Content, model, _name);
     }
 
     /// <summary>
@@ -96,6 +123,9 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, _options.TimeoutSeconds)));
+
+        // 模型的收尾原因：length = 被长度上限截断（输出没出全）。
+        string? lastFinishReason = null;
 
         HttpResponseMessage response;
         try
@@ -156,12 +186,27 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
                     break;
                 }
 
-                var delta = ExtractDelta(data, DisplayName);
+                var (delta, finishReason) = ExtractDelta(data, DisplayName);
+                if (finishReason is not null)
+                {
+                    lastFinishReason = finishReason;
+                }
+
                 if (!string.IsNullOrEmpty(delta))
                 {
                     yield return delta;
                 }
             }
+        }
+
+        // 收尾：模型是被长度上限掐断的，题目没出全。
+        // 不说出来的话，老师只看到「没出题」或几道残缺的题，
+        // 根本不知道是**输出上限**的问题（2026-12-02 公测机实测：
+        // 8192 的预算被推理过程吃光，一题都没出来，报的却是「没有可用题目」）。
+        if (string.Equals(lastFinishReason, "length", StringComparison.Ordinal))
+        {
+            throw new AiGenerationFailedException(
+                TruncationMessage(ResolveMaxTokens(request.Count), null));
         }
     }
 
@@ -185,7 +230,9 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
                 },
             },
             ["temperature"] = _options.Temperature,
-            ["max_tokens"] = _options.MaxTokens,
+            // 预算随题量长：推理模型的思考也要吃预算，
+            // 预算给小了正文就写不出来（见 AiTokenBudget）。
+            ["max_tokens"] = ResolveMaxTokens(request.Count),
         };
 
         if (_options.JsonMode)
@@ -254,7 +301,7 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
     /// 它们有时会带着 200 回来，不单独看就只会读到一句空内容。
     /// </para>
     /// </summary>
-    private static string ExtractContent(string body, string displayName)
+    private static AiResponseBody ExtractContent(string body, string displayName)
     {
         JsonDocument document;
         try
@@ -278,27 +325,66 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
             {
                 var first = choices[0];
 
+                // 收尾原因与思考开销：length = 被长度上限截断（输出没出全）。
+                string? finishReason = null;
+                if (first.TryGetProperty("finish_reason", out var reason)
+                    && reason.ValueKind == JsonValueKind.String)
+                {
+                    finishReason = reason.GetString();
+                }
+
+                var reasoningTokens = ReadReasoningTokens(root);
+
                 if (first.TryGetProperty("message", out var messageElement)
                     && messageElement.ValueKind == JsonValueKind.Object
                     && messageElement.TryGetProperty("content", out var content)
                     && content.ValueKind == JsonValueKind.String)
                 {
-                    return content.GetString() ?? string.Empty;
+                    return new AiResponseBody(
+                        content.GetString() ?? string.Empty, finishReason, reasoningTokens);
                 }
 
                 // 老式补全接口的字段名。
                 if (first.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
                 {
-                    return text.GetString() ?? string.Empty;
+                    return new AiResponseBody(
+                        text.GetString() ?? string.Empty, finishReason, reasoningTokens);
                 }
+
+                return new AiResponseBody(string.Empty, finishReason, reasoningTokens);
             }
 
-            return string.Empty;
+            return new AiResponseBody(string.Empty, null, null);
         }
     }
 
-    /// <summary>从流式的一行里取增量正文。</summary>
-    private static string ExtractDelta(string data, string displayName)
+    /// <summary>
+    /// 读思考过程用掉的 token（<c>usage.completion_tokens_details.reasoning_tokens</c>）。
+    /// <para>
+    /// 推理模型把思考也算进输出预算：这个数一大，就说明预算被思考吃光了，
+    /// 答案没写出来。说不出来的话，老师只看到「一道题都没有」。
+    /// </para>
+    /// </summary>
+    private static int? ReadReasoningTokens(JsonElement root)
+    {
+        if (root.TryGetProperty("usage", out var usage)
+            && usage.ValueKind == JsonValueKind.Object
+            && usage.TryGetProperty("completion_tokens_details", out var details)
+            && details.ValueKind == JsonValueKind.Object
+            && details.TryGetProperty("reasoning_tokens", out var tokens)
+            && tokens.TryGetInt32(out var value))
+        {
+            return value;
+        }
+
+        return null;
+    }
+
+    /// <summary>供应商的一次响应（正文 + 收尾原因 + 思考开销）。</summary>
+    private sealed record AiResponseBody(string Content, string? FinishReason, int? ReasoningTokens);
+
+    /// <summary>从流式的一行里取增量正文与收尾原因。</summary>
+    private static (string Content, string? FinishReason) ExtractDelta(string data, string displayName)
     {
         JsonDocument document;
         try
@@ -308,7 +394,7 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
         catch (JsonException)
         {
             // 厂商偶尔会发来 keep-alive 之类不是 JSON 的行，忽略即可。
-            return string.Empty;
+            return (string.Empty, null);
         }
 
         using (document)
@@ -323,12 +409,20 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
             {
                 var first = choices[0];
 
+                // 收尾原因：length = 被长度上限截断（输出没出全）。
+                string? finishReason = null;
+                if (first.TryGetProperty("finish_reason", out var reason)
+                    && reason.ValueKind == JsonValueKind.String)
+                {
+                    finishReason = reason.GetString();
+                }
+
                 if (first.TryGetProperty("delta", out var delta)
                     && delta.ValueKind == JsonValueKind.Object
                     && delta.TryGetProperty("content", out var content)
                     && content.ValueKind == JsonValueKind.String)
                 {
-                    return content.GetString() ?? string.Empty;
+                    return (content.GetString() ?? string.Empty, finishReason);
                 }
 
                 if (first.TryGetProperty("message", out var messageElement)
@@ -336,11 +430,13 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
                     && messageElement.TryGetProperty("content", out var messageContent)
                     && messageContent.ValueKind == JsonValueKind.String)
                 {
-                    return messageContent.GetString() ?? string.Empty;
+                    return (messageContent.GetString() ?? string.Empty, finishReason);
                 }
+
+                return (string.Empty, finishReason);
             }
 
-            return string.Empty;
+            return (string.Empty, null);
         }
     }
 
@@ -372,4 +468,22 @@ public sealed class OpenAiCompatibleGenerationProvider : IQuestionGenerationProv
 
     private static string Truncate(string text, int max = 300) =>
         text.Length <= max ? text : text[..max] + "…";
+
+    /// <summary>
+    /// 输出被长度上限截断时的说明。
+    /// <para>
+    /// 要说清三件事：**被截断了**、**预算多大**、**老师接下来怎么办**。
+    /// 只说「没有可用题目」的话，老师会以为是自己出题要求写歪了，
+    /// 一遍遍改出题要求，题还是出不来。
+    /// </para>
+    /// </summary>
+    private static string TruncationMessage(int maxTokens, int? reasoningTokens)
+    {
+        var detail = reasoningTokens is { } tokens && tokens > 0
+            ? $"（其中思考过程约 {tokens} token）"
+            : string.Empty;
+
+        return $"模型输出被长度上限截断（max_tokens={maxTokens}）{detail}，题目没出全。"
+            + "请减少一次生成的题量（比如先出 5 道），再试一次。";
+    }
 }

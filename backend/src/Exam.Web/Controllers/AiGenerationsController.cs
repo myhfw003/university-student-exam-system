@@ -12,10 +12,12 @@ using Exam.Application.Common.Security;
 using Exam.Domain.Catalog;
 using Exam.Domain.Identity;
 using Exam.Domain.SharedKernel.Exceptions;
+using Exam.Infrastructure.Ai;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Exam.Web.Controllers;
 
@@ -51,17 +53,20 @@ public sealed class AiGenerationsController : ControllerBase
     private readonly AiQuestionGenerationService _generation;
     private readonly ICurrentUser _currentUser;
     private readonly ILogger<AiGenerationsController> _logger;
+    private readonly IOptionsMonitor<AiGenerationOptions> _aiOptions;
 
     public AiGenerationsController(
         IMediator mediator,
         AiQuestionGenerationService generation,
         ICurrentUser currentUser,
-        ILogger<AiGenerationsController> logger)
+        ILogger<AiGenerationsController> logger,
+        IOptionsMonitor<AiGenerationOptions> aiOptions)
     {
         _mediator = mediator;
         _generation = generation;
         _currentUser = currentUser;
         _logger = logger;
+        _aiOptions = aiOptions;
     }
 
     /// <summary>列出可用的供应商与可切换的模型。</summary>
@@ -160,13 +165,7 @@ public sealed class AiGenerationsController : ControllerBase
 
         try
         {
-            await foreach (var evt in _generation.GenerateAsync(parameters, cancellationToken))
-            {
-                var (name, payload) = ToSse(evt);
-
-                await Response.WriteAsync($"event: {name}\ndata: {payload}\n\n", cancellationToken);
-                await Response.Body.FlushAsync(cancellationToken);
-            }
+            await WriteGenerationEventsAsync(parameters, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -177,12 +176,97 @@ public sealed class AiGenerationsController : ControllerBase
         {
             // 已经开始推事件了，改不了 HTTP 状态码：
             // 把错误当作一条事件推出去，前端据此提示，而不是让它看着像「生成完了」。
-            await WriteEventAsync("error", ex.ErrorCode, ex.Message, cancellationToken);
+            await WriteEventAsync(AiStreamEvents.Error, ex.ErrorCode, ex.Message, cancellationToken);
         }
         catch (Exception ex)
         {
-            await WriteEventAsync("error", 20500, $"生成中断：{ex.Message}", cancellationToken);
+            await WriteEventAsync(AiStreamEvents.Error, 20500, $"生成中断：{ex.Message}", cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// 心跳间隔：等模型的时候要定期往外说话。
+    /// </summary>
+    private TimeSpan HeartbeatInterval => TimeSpan.FromSeconds(
+        Math.Max(1, _aiOptions.CurrentValue.HeartbeatSeconds));
+
+    /// <summary>
+    /// 把生成过程写成 SSE 事件。
+    /// <para>
+    /// **等事件的时候也要往外说话**：推理模型（MiniMax M3.1-Flash）
+    /// 出一道综合题，思考过程能有一两分钟，这期间一道题都出不来——
+    /// 流是「哑」的。不发心跳的话，界面上的空闲超时（前端 120 秒）
+    /// 会先一步掐断，老师看到的就是「生成到一半没反应」，
+    /// 其实模型还在算（2026-12-02 公测机实测）。
+    /// </para>
+    /// </summary>
+    private async Task WriteGenerationEventsAsync(
+        AiGenerationParameters parameters,
+        CancellationToken cancellationToken)
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        var delivered = 0;
+
+        await using var enumerator = _generation
+            .GenerateAsync(parameters, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+
+        var pending = enumerator.MoveNextAsync().AsTask();
+
+        while (true)
+        {
+            // 心跳与下一个事件赛跑：谁先到就先处理谁。
+            using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var heartbeat = Task.Delay(HeartbeatInterval, heartbeatCts.Token);
+
+            var winner = await Task.WhenAny(pending, heartbeat);
+
+            if (winner != pending)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await WriteProgressAsync(startedAt, delivered, parameters.Count, cancellationToken);
+                continue;
+            }
+
+            // 事件到了：这次的心跳不必再等，停掉它。
+            heartbeatCts.Cancel();
+
+            if (!await pending)
+            {
+                break;
+            }
+
+            var evt = enumerator.Current;
+            var (name, payload) = ToSse(evt);
+
+            await Response.WriteAsync($"event: {name}\ndata: {payload}\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+
+            if (evt is AiQuestionReadyEvent or AiQuestionFailedEvent)
+            {
+                delivered++;
+            }
+
+            pending = enumerator.MoveNextAsync().AsTask();
+        }
+    }
+
+    /// <summary>推一条心跳事件（模型还在算）。</summary>
+    private async Task WriteProgressAsync(
+        DateTimeOffset startedAt,
+        int delivered,
+        int requested,
+        CancellationToken cancellationToken)
+    {
+        var elapsed = (int)(DateTimeOffset.UtcNow - startedAt).TotalSeconds;
+
+        var payload = JsonSerializer.Serialize(
+            new AiGenerationStreamProgressDto(elapsed, delivered, requested),
+            SseJsonOptions);
+
+        await Response.WriteAsync($"event: {AiStreamEvents.Progress}\ndata: {payload}\n\n", cancellationToken);
+        await Response.Body.FlushAsync(cancellationToken);
     }
 
     /// <summary>推一条错误事件（流已开始时的错误出口）。</summary>
@@ -196,27 +280,38 @@ public sealed class AiGenerationsController : ControllerBase
             new AiGenerationStreamErrorDto(errorCode, message),
             SseJsonOptions);
 
-        await Response.WriteAsync($"event: {name}\ndata: {payload}\n\n", cancellationToken);
-        await Response.Body.FlushAsync(cancellationToken);
+        try
+        {
+            await Response.WriteAsync($"event: {name}\ndata: {payload}\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // 客户端已经断开（老师关了页面）：错误也送不到人了，不必再报错。
+        }
+        catch (IOException)
+        {
+            // 连接已断：同上。
+        }
     }
 
     private static (string Name, string Payload) ToSse(AiGenerationEvent evt) => evt switch
     {
         AiQuestionReadyEvent ready => (
-            "question",
+            AiStreamEvents.Question,
             JsonSerializer.Serialize(
                 new AiGenerationStreamItemDto(
                     ready.Index, true, ready.QuestionId, ready.Code, ready.Type, ready.Stem, ready.Score, []),
                 SseJsonOptions)),
 
         AiQuestionFailedEvent failed => (
-            "failed",
+            AiStreamEvents.Failed,
             JsonSerializer.Serialize(
                 new AiGenerationStreamItemDto(
                     failed.Index, false, null, null, null, null, null, [failed.Error]),
                 SseJsonOptions)),
 
-        _ => ("done", JsonSerializer.Serialize(
+        _ => (AiStreamEvents.Done, JsonSerializer.Serialize(
             new AiGenerationStreamDoneDto(
                 ((AiGenerationCompletedEvent)evt).Requested,
                 ((AiGenerationCompletedEvent)evt).Succeeded,

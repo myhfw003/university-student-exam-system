@@ -268,6 +268,14 @@ export function BankWorkbenchPage() {
   const [genItems, setGenItems] = useState<AiGenerationStreamItem[]>([]);
   /** 流式生成的进度：目标几道、已经回来几道。 */
   const [genProgress, setGenProgress] = useState<{ requested: number; done: number } | null>(null);
+  /**
+   * 已经等了多久（秒）。
+   * <p>
+   * 推理模型要想一阵子才吐第一道题，这段时间界面不能说「正在生成」
+   * 就干等着——老师会以为卡死了。心跳事件报上来的秒数就存这儿。
+   * </p>
+   */
+  const [genElapsed, setGenElapsed] = useState(0);
   const [genBusy, setGenBusy] = useState(false);
   /** 生成中的中止器：老师点「取消」时用它把流停掉。 */
   const genAbortRef = useRef<AbortController | null>(null);
@@ -595,6 +603,7 @@ export function BankWorkbenchPage() {
       setGenBusy(true);
       setGenItems([]);
       setGenProgress({ requested: genCount, done: 0 });
+      setGenElapsed(0);
 
       // 中止器：老师点「取消」时用它把流停掉。
       const controller = new AbortController();
@@ -625,6 +634,11 @@ export function BankWorkbenchPage() {
           {
             onQuestion: push,
             onFailed: push,
+            onProgress: (progress) => {
+              // 心跳：模型还在算。把已等待的秒数报出来，
+              // 别让老师对着一个不动的界面以为卡死了。
+              setGenElapsed(progress.elapsedSeconds);
+            },
             onError: (error) => {
               // 流开始后 HTTP 状态码已经发出去了，错误只能靠这条事件：
               // 不提示的话，老师会看着像「生成完了却一道题都没有」。
@@ -1581,8 +1595,18 @@ export function BankWorkbenchPage() {
                 {genBusy && genProgress ? (
                   <div style={{ marginBottom: "var(--sp-3)" }}>
                     <Callout tone="info" title="正在生成">
-                      模型正在出题，已回 {genProgress.done} 道（目标 {genProgress.requested} 道）。
-                      题目会一道道落进候选题队列，不用等整批出完。
+                      {genProgress.done === 0 ? (
+                        <>
+                          模型还在思考
+                          {genElapsed > 0 ? `（已等待 ${genElapsed} 秒）` : ""}
+                          ，模型要先想一阵子才动笔；出好一道就会出现在这里。
+                        </>
+                      ) : (
+                        <>
+                          模型正在出题，已回 {genProgress.done} 道（目标 {genProgress.requested} 道）。
+                          题目会一道道落进候选题队列，不用等整批出完。
+                        </>
+                      )}
                     </Callout>
                     <Meter
                       value={genProgress.done}

@@ -17,6 +17,26 @@ public sealed record ParsedKeypoint(string Text, IReadOnlyList<string> Keywords)
 /// </summary>
 public sealed record ParsedStep(string Code, string Prompt, decimal Score, string? ReferenceAnswer = null);
 
+/// <summary>
+/// 模型那条路给过来的**结构化**内容。
+/// <para>
+/// 文件导入走的是「一行单元格」：选项用竖线拼、评分步骤也用竖线拼。
+/// 模型的提示里常带竖线（<c>ps -ef | grep java | head -n 5</c>）与换行，
+/// 拼成文本再解析，字段就错位了——「分值」读到的是提示里的一段，
+/// 整批题被判「步骤格式不正确」而一道都进不了库
+/// （2026-12-02 公测机实测：十道综合题全部未通过验证）。
+/// </para>
+/// <para>
+/// 所以模型这条路直接把选项与步骤按结构给过来，
+/// **校验规则与文件导入那条路仍是同一份**（同一个 <see cref="QuestionImportParser"/>）。
+/// </para>
+/// </summary>
+/// <param name="Options">选项（每个元素一个选项，形如「A. 甲」）；为 null 时按行里的文本解析。</param>
+/// <param name="Steps">评分步骤；为 null 时按行里的文本解析。</param>
+public sealed record StructuredQuestionParts(
+    IReadOnlyList<string>? Options = null,
+    IReadOnlyList<AiQuestionDraftStep>? Steps = null);
+
 /// <summary>导入解析出的一道题（尚未落库）。</summary>
 public sealed record ParsedQuestion(
     string? Code,
@@ -110,8 +130,15 @@ public static class QuestionImportParser
     };
 
     /// <summary>解析一行。返回解析结果与字段级错误。</summary>
+    /// <param name="row">一行单元格。</param>
+    /// <param name="parts">
+    /// 结构化的选项与步骤（模型那条路）。为 null 时按行里的文本解析——
+    /// 文件导入就是这条。给了就用结构化的值：竖线分隔的文本装不下
+    /// 模型给的提示（提示里常有管道与换行，解析时字段会错位）。
+    /// </param>
     public static (ParsedQuestion? Question, IReadOnlyList<ImportRowError> Errors) Parse(
-        IReadOnlyDictionary<string, string?> row)
+        IReadOnlyDictionary<string, string?> row,
+        StructuredQuestionParts? parts = null)
     {
         var errors = new List<ImportRowError>();
 
@@ -151,7 +178,9 @@ public static class QuestionImportParser
             }
         }
 
-        var options = ParseOptions(optionsText).ToList();
+        var options = (parts?.Options is { } givenOptions
+            ? ParseOptions(givenOptions)
+            : ParseOptions(optionsText)).ToList();
         var keypoints = new List<ParsedKeypoint>();
         var steps = new List<ParsedStep>();
 
@@ -184,7 +213,9 @@ public static class QuestionImportParser
                 break;
 
             case QuestionType.Comprehensive:
-                steps = ParseSteps(stepsText, errors).ToList();
+                steps = (parts?.Steps is { } givenSteps
+                    ? ParseSteps(givenSteps, errors)
+                    : ParseSteps(stepsText, errors)).ToList();
                 if (steps.Count == 0)
                 {
                     errors.Add(new ImportRowError("steps", "综合题必须填写评分步骤。"));
@@ -278,21 +309,103 @@ public static class QuestionImportParser
                     continue;
                 }
 
-                var separator = trimmed.IndexOfAny(['.', '．', '、']);
-                if (separator <= 0)
-                {
-                    options.Add(new ParsedOption(string.Empty, trimmed, false));
-                    continue;
-                }
-
-                var key = trimmed[..separator].Trim().TrimEnd('.', '．').Trim();
-                var content = trimmed[(separator + 1)..].Trim();
-                options.Add(new ParsedOption(key.ToUpperInvariant(), content, false));
+                options.Add(ParseOption(trimmed));
             }
         }
 
         return options;
     }
+
+    /// <summary>
+    /// 解析**结构化**的选项（模型那条路）。
+    /// <para>
+    /// 每个元素就是**一个**选项（形如「A. 甲」），不再按竖线拆——
+    /// 选项正文里出现竖线时（<c>ps -ef | grep java</c>），
+    /// 按竖线拆会把一个选项劈成两个，题目里就多出一个莫名其妙的选项。
+    /// </para>
+    /// </summary>
+    public static IReadOnlyList<ParsedOption> ParseOptions(IReadOnlyList<string> options)
+    {
+        var parsed = new List<ParsedOption>();
+
+        foreach (var option in options)
+        {
+            var trimmed = option?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            parsed.Add(ParseOption(trimmed));
+        }
+
+        return parsed;
+    }
+
+    /// <summary>一个选项的文本 → 键 + 正文。</summary>
+    private static ParsedOption ParseOption(string trimmed)
+    {
+        var separator = trimmed.IndexOfAny(['.', '．', '、']);
+        if (separator <= 0)
+        {
+            return new ParsedOption(string.Empty, trimmed, false);
+        }
+
+        var key = trimmed[..separator].Trim().TrimEnd('.', '．').Trim();
+        var content = trimmed[(separator + 1)..].Trim();
+        return new ParsedOption(key.ToUpperInvariant(), content, false);
+    }
+
+    /// <summary>
+    /// 解析**结构化**的评分步骤（模型那条路）。
+    /// <para>
+    /// 模型的步骤提示里常带竖线（<c>ps -ef | grep java | head -n 5</c>）
+    /// 与换行，拼成「编码|提示|分值|参考答案」的文本再解析，
+    /// 字段会错位——「分值」读到的是提示里的一段，
+    /// 整批题被判「步骤格式不正确」而一道都进不了库
+    /// （2026-12-02 公测机实测）。
+    /// </para>
+    /// <para>
+    /// 校验规则与文本那条路**同一份**（分值范围、步骤序号、错误说法都一样）。
+    /// </para>
+    /// </summary>
+    public static IReadOnlyList<ParsedStep> ParseSteps(
+        IReadOnlyList<AiQuestionDraftStep> steps,
+        ICollection<ImportRowError> errors)
+    {
+        var parsed = new List<ParsedStep>();
+        var index = 1;
+
+        foreach (var step in steps)
+        {
+            // 模型没给分值时按 5 分算（模型那条路的约定；文件导入那边缺分值算错）。
+            var score = step.Score ?? DefaultStepScore;
+
+            if (!IsValidStepScore(score))
+            {
+                errors.Add(new ImportRowError(
+                    "steps",
+                    $"第 {index} 个步骤的分值「{step.Score?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "空"}」不合法。"));
+                index++;
+                continue;
+            }
+
+            // 步骤编码为空时按序号补上（与文本那条路一致）。
+            var code = string.IsNullOrWhiteSpace(step.Code) ? $"s{index}" : step.Code.Trim();
+
+            parsed.Add(new ParsedStep(code, step.Prompt, score, step.ReferenceAnswer));
+            index++;
+        }
+
+        return parsed;
+    }
+
+    /// <summary>模型没给步骤分值时按多少分算。</summary>
+    private const decimal DefaultStepScore = 5m;
+
+    /// <summary>步骤分值是否在允许范围内。</summary>
+    private static bool IsValidStepScore(decimal score) =>
+        score > 0 && score <= Score.MaxQuestionScore;
 
     /// <summary>
     /// 解析评分步骤。格式：<c>s1|提示|分值</c>，多步用换行分隔。
@@ -320,7 +433,7 @@ public static class QuestionImportParser
                 continue;
             }
 
-            if (!decimal.TryParse(parts[2], out var score) || score <= 0 || score > Score.MaxQuestionScore)
+            if (!decimal.TryParse(parts[2], out var score) || !IsValidStepScore(score))
             {
                 errors.Add(new ImportRowError("steps", $"第 {index} 个步骤的分值「{parts[2]}」不合法。"));
                 index++;

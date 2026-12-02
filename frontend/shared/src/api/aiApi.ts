@@ -261,6 +261,23 @@ export interface AiGenerationStreamError {
   message: string;
 }
 
+/**
+ * 流式生成里的**心跳**（模型还在算）。
+ * <p>
+ * 推理模型（MiniMax M3.1-Flash）出一道综合题，思考过程能有一两分钟，
+ * 这期间一道题都出不来。没有心跳的话，界面上的空闲超时会先掐断，
+ * 老师看到的就是「生成到一半没反应」——其实模型还在算。
+ * </p>
+ */
+export interface AiGenerationStreamProgress {
+  /** 这一轮已经等了多久（秒）。 */
+  elapsedSeconds: number;
+  /** 已经推给老师几道题。 */
+  delivered: number;
+  /** 这一轮要出几道题。 */
+  requested: number;
+}
+
 /** 流式生成的事件回调。 */
 export interface AiGenerationStreamHandlers {
   /** 一道题落库了。 */
@@ -269,6 +286,14 @@ export interface AiGenerationStreamHandlers {
   onFailed?: (item: AiGenerationStreamItem) => void;
   /** 整批结束。 */
   onDone?: (summary: AiGenerationStreamSummary) => void;
+  /**
+   * 心跳：模型还在算。
+   * <p>
+   * 推理模型要想一阵子才吐第一道题，这段时间里服务端会定时推心跳，
+   * 界面据此说「还在想，已等了多久」，而不是干等着像卡死。
+   * </p>
+   */
+  onProgress?: (progress: AiGenerationStreamProgress) => void;
   /**
    * 出错了。
    * <para>
@@ -466,6 +491,16 @@ function dispatchSseBlock(block: string, handlers: AiGenerationStreamHandlers): 
     handlers.onError?.({
       errorCode: Number(dto.errorCode ?? 20500),
       message: typeof dto.message === "string" ? dto.message : "生成中断，请重试。",
+    });
+    return parsed.event;
+  }
+
+  if (parsed.event === "progress") {
+    const dto = (payload ?? {}) as Record<string, unknown>;
+    handlers.onProgress?.({
+      elapsedSeconds: Number(dto.elapsedSeconds ?? 0),
+      delivered: Number(dto.delivered ?? 0),
+      requested: Number(dto.requested ?? 0),
     });
     return parsed.event;
   }

@@ -349,6 +349,11 @@ CSV 列定义：`account`（必填，登录账号）、`name`（必填，姓名�
 }
 ```
 
+**评分步骤列（综合题）**：格式是 `编码|提示|分值|参考答案`，多行即多步。
+竖线是分隔符，**提示与参考答案里不能再写竖线**——写了会被当成字段分隔，
+那一行的步骤就会被判「格式不正确」（模型生成的那条路径不受此限：
+它走结构化的值，不拼文本）。
+
 **`GET /imports/template`**
 
 模板是老师拿到手的第一份说明：列名、哪些必填、每列怎么写、示例值。
@@ -460,12 +465,16 @@ CSV 列定义：`account`（必填，登录账号）、`name`（必填，姓名�
 |---|---|---|
 | `question` | 一道题**落库后**立刻 | `{index, succeeded, questionId, code, type, stem, score, errors}` |
 | `failed` | 一道题没过校验（没落库） | 同上，`succeeded=false`、`errors` 里有原因 |
+| `progress` | 等模型的时候定时推（心跳） | `{elapsedSeconds, delivered, requested}` |
 | `done` | 整批结束 | `{requested, succeeded, failed, provider, providerName, model}` |
 | `error` | 生成过程出错 | `{errorCode, message}` |
 
 ```
 event: question
 data: {"index":1,"succeeded":true,"questionId":900,"code":"AI-20261126103000-01","type":"single","stem":"TCP 建立连接时采用三次握手，其主要目的是：","score":5,"errors":[]}
+
+event: progress
+data: {"elapsedSeconds":15,"delivered":0,"requested":10}
 
 event: done
 data: {"requested":3,"succeeded":2,"failed":1,"provider":"minimax","providerName":"MiniMax","model":"MiniMax-M3.1-Flash"}
@@ -477,10 +486,29 @@ data: {"requested":3,"succeeded":2,"failed":1,"provider":"minimax","providerName
   老师刷新页面不会看到「界面上有、库里没有」的题。
 - **流开始后改不了 HTTP 状态码**（响应头早已发出）。所以出错时推 `error` 事件，
   而不是改状态码——前端据此提示，不会看着像「生成完了却一道题都没有」。
+- **等模型的时候要推心跳**（`progress`，默认每 15 秒一条）：
+  推理模型（MiniMax M3.1-Flash）出一道综合题，思考过程能有一两分钟，
+  这期间一道题都出不来、流是「哑」的。没有心跳的话，
+  客户端的空闲超时会先一步掐断，老师看到的就是「生成到一半没反应」。
 - **校验与非流式接口同一套规则**：一次最多 10 道、出题要求最长 2000 字、
   题型要认得、难度与标签要选。两个入口对同一个请求给出同一个结论。
 - 反向代理**必须关掉响应缓冲**（nginx：`proxy_buffering off`），
   否则事件会被攒着一起到，「一道道出现」就没了。
+
+### 5.3 输出预算与截断
+
+`max_tokens` 不是「答案能写多少」，而是**思考 + 答案**的总额度：
+推理模型先把预算花在思考上（实测 MiniMax M3.1-Flash 出 10 道综合题，
+思考本身就要约 1.8 万 token）。
+
+服务端按「基础预算 + 每多一道题的加成」给预算（配置项 `AiGeneration`：
+`MaxTokens`、`MaxTokensPerQuestion`、`MaxTokensCap`），
+并会检查模型返回的 `finish_reason`：
+
+- `finish_reason = length` → 输出被上限截断，**推一条 `error` 事件**，
+  消息里写明上限与「题目没出全」，已落库的题保留；
+- 不这么做的话，老师只看到「没有可用题目」，
+  会以为是自己的出题要求写歪了，一遍遍改出题要求，题还是出不来。
 
 ---
 

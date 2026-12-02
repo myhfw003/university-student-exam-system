@@ -113,6 +113,23 @@ public sealed record AiGenerationStreamItemDto(
 /// <param name="Message">面向用户的中文说明。</param>
 public sealed record AiGenerationStreamErrorDto(int ErrorCode, string Message);
 
+/// <summary>
+/// 流式接口的**心跳事件**载荷。
+/// <para>
+/// 推理模型（MiniMax M3.1-Flash）出一道综合题，思考过程要一两分钟，
+/// 这期间模型一个字正文都没吐——流就是「哑」的。
+/// 不发心跳，界面上的空闲超时（前端 120 秒）会先一步掐断，
+/// 老师看到的就是「生成到一半没反应」；其实模型还在算。
+/// </para>
+/// </summary>
+/// <param name="ElapsedSeconds">这一轮已经等了多久（秒）。</param>
+/// <param name="Delivered">已经推给老师几道题。</param>
+/// <param name="Requested">这一轮要出几道题。</param>
+public sealed record AiGenerationStreamProgressDto(
+    int ElapsedSeconds,
+    int Delivered,
+    int Requested);
+
 /// <summary>流式接口的结束事件载荷。</summary>
 public sealed record AiGenerationStreamDoneDto(
     int Requested,
@@ -121,3 +138,30 @@ public sealed record AiGenerationStreamDoneDto(
     string Provider,
     string ProviderName,
     string Model);
+
+/// <summary>
+/// 流式生成接口的**事件名**（前后端共用的词表）。
+/// <para>
+/// 后端按这些名字推 SSE 事件，前端按同一批名字分派。
+/// 两边各写一套时漂移几乎不可见：后端推了一个前端不认的事件，
+/// 前端会**静默忽略**它——题目出完了、界面却像什么都没发生；
+/// 反过来前端等一个后端不推的事件，就会一直等到「连接中断」。
+/// </para>
+/// </summary>
+public static class AiStreamEvents
+{
+    /// <summary>一道题落库了。</summary>
+    public const string Question = "question";
+
+    /// <summary>一道题没过校验（没落库）。</summary>
+    public const string Failed = "failed";
+
+    /// <summary>心跳：模型还在算。</summary>
+    public const string Progress = "progress";
+
+    /// <summary>整批结束。</summary>
+    public const string Done = "done";
+
+    /// <summary>生成过程出错。</summary>
+    public const string Error = "error";
+}

@@ -63,6 +63,52 @@ public sealed class AiDraftRowMapperTests
     }
 
     [Fact]
+    public void 步骤提示里有管道时不该被判格式不正确()
+    {
+        // 2026-12-02 公测机实测：老师的出题要求是运维方向，
+        // 模型的步骤提示里带 shell 管道（ps -ef | grep exam | head -n 5），
+        // 走竖线分隔的文本那条路时字段错位，
+        // 十道综合题全被判「步骤格式不正确」。
+        var steps = new[]
+        {
+            new AiQuestionDraftStep("s1", "用 ps -ef | grep exam | head -n 5 找出进程", 5, "要点一"),
+            new AiQuestionDraftStep("s2", "第二步", 5, "第一行\n第二行"),
+        };
+
+        var draft = new AiQuestionDraft("题干", "comprehensive", [], [], null, null, steps, 10);
+
+        var (parsed, errors) = QuestionImportParser.Parse(
+            AiDraftRowMapper.ToRow(draft),
+            AiDraftRowMapper.ToParts(draft));
+
+        errors.ShouldBeEmpty();
+        parsed.ShouldNotBeNull();
+        parsed!.Steps.Count.ShouldBe(2);
+        parsed.Steps[0].Prompt.ShouldContain("| head -n 5");
+        parsed.Steps[1].ReferenceAnswer.ShouldBe("第一行\n第二行");
+        parsed.Score.ShouldBe(10m);
+    }
+
+    [Fact]
+    public void 走竖线分隔的文本那条路时提示里的管道会读错位()
+    {
+        // 这一条是上面那条的对照：文本那条路装不下带管道的提示，
+        // 所以模型这条路必须走结构化。留着当「别退回文本那条路」的提醒。
+        var steps = new[]
+        {
+            new AiQuestionDraftStep("s1", "用 ps -ef | grep exam | head -n 5 找出进程", 5, "要点一"),
+            new AiQuestionDraftStep("s2", "第二步", 5, "要点二"),
+        };
+
+        var draft = new AiQuestionDraft("题干", "comprehensive", [], [], null, null, steps, 10);
+
+        var (parsed, errors) = QuestionImportParser.Parse(AiDraftRowMapper.ToRow(draft));
+
+        parsed.ShouldBeNull();
+        errors.ShouldNotBeEmpty();
+    }
+
+    [Fact]
     public void 翻译出来的行能被导入解析器认下()
     {
         var draft = new AiQuestionDraft("题干", "single", ["A. 甲", "B. 乙"], ["A"], "解析", null, [], 5);

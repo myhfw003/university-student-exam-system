@@ -3,12 +3,15 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Exam.Application.Common.Exceptions;
 using Exam.Domain.Catalog;
 using Exam.Domain.Identity;
+using Exam.Infrastructure.Ai;
 using Exam.Infrastructure.Identity;
 using Exam.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Shouldly;
 using Testcontainers.PostgreSql;
 
@@ -446,6 +449,135 @@ public sealed class AiGenerationEndpointTests : IAsyncLifetime
         normal.StatusCode.ShouldBe(
             HttpStatusCode.Forbidden,
             await normal.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task 流式生成_模型还在想的时候推心跳()
+    {
+        await LoginAsync();
+
+        // 心跳间隔调成 1 秒：测试里等不了 15 秒。
+        var options = _factory.Services.GetRequiredService<IOptionsMonitor<AiGenerationOptions>>();
+        options.CurrentValue.HeartbeatSeconds = 1;
+
+        // 模型「想」2.5 秒才吐第一段：这段时间流里只有心跳。
+        _factory.AiProvider.DelayBeforeContent = TimeSpan.FromSeconds(2.5);
+        _factory.AiProvider.Content = """
+            [{"stem":"TCP 建立连接时采用三次握手，其主要目的是：","type":"single","options":{"A":"提高可靠性","B":"确认双方的收发能力"},"answer":"B"}]
+            """;
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/ai/generations/stream")
+        {
+            Content = JsonContent.Create(new
+            {
+                provider = "stub",
+                model = "stub-model",
+                count = 1,
+                type = "single",
+                difficultyTagId = _difficultyTagId,
+                tagIds = new[] { _knowledgeTagId },
+                prompt = "围绕 TCP 出单选题",
+            }),
+        };
+
+        var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+
+        var events = await ReadEventsAsync(response);
+
+        // 心跳在题目之前到：不然界面上的空闲超时（前端 120 秒）会先掐断，
+        // 老师看着就是「生成到一半没反应」——其实模型还在算。
+        events[0].Name.ShouldBe("progress");
+
+        var progress = JsonDocument.Parse(events[0].Data).RootElement;
+        progress.GetProperty("delivered").GetInt32().ShouldBe(0);
+        progress.GetProperty("requested").GetInt32().ShouldBe(1);
+        progress.GetProperty("elapsedSeconds").GetInt32().ShouldBeGreaterThanOrEqualTo(1);
+
+        // 题目与完成事件照旧。
+        events.ShouldContain(e => e.Name == "question");
+        events[^1].Name.ShouldBe("done");
+    }
+
+    [Fact]
+    public async Task 流式生成_模型服务报错时推error事件()
+    {
+        await LoginAsync();
+
+        // 模型服务报错（这里模拟「输出被长度上限截断」）：
+        // 流一开始 HTTP 状态码就发出去了，改不了，只能推一条 error 事件。
+        _factory.AiProvider.ThrowOnStream = () => new AiGenerationFailedException(
+            "模型输出被长度上限截断（max_tokens=32768），题目没出全。");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/ai/generations/stream")
+        {
+            Content = JsonContent.Create(new
+            {
+                provider = "stub",
+                model = "stub-model",
+                count = 1,
+                type = "single",
+                difficultyTagId = _difficultyTagId,
+                tagIds = new[] { _knowledgeTagId },
+                prompt = "围绕 TCP 出单选题",
+            }),
+        };
+
+        var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+
+        var events = await ReadEventsAsync(response);
+
+        var errors = events.Where(e => e.Name == "error").ToList();
+        errors.Count.ShouldBe(1);
+
+        var payload = JsonDocument.Parse(errors[0].Data).RootElement;
+
+        // 原因要说给老师听：「被截断了」，不是「生成失败」。
+        payload.GetProperty("message").GetString().ShouldNotBeNull().ShouldContain("截断");
+        payload.GetProperty("errorCode").GetInt32().ShouldBe(27102);
+    }
+
+    /// <summary>把 SSE 响应读成一串事件（名字 + 载荷）。</summary>
+    private static async Task<List<(string Name, string Data)>> ReadEventsAsync(
+        HttpResponseMessage response)
+    {
+        var events = new List<(string Name, string Data)>();
+
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        using var reader = new StreamReader(stream);
+
+        var buffer = new StringBuilder();
+        string? line;
+        while ((line = await reader.ReadLineAsync()) != null)
+        {
+            if (line.Length > 0)
+            {
+                buffer.AppendLine(line);
+                continue;
+            }
+
+            if (buffer.Length == 0)
+            {
+                continue;
+            }
+
+            var block = buffer.ToString();
+            buffer.Clear();
+
+            var name = block.Split('\n')
+                .FirstOrDefault(l => l.StartsWith("event:", StringComparison.Ordinal))?
+                .Substring("event:".Length).Trim() ?? string.Empty;
+            var data = string.Join(
+                "\n",
+                block.Split('\n')
+                    .Where(l => l.StartsWith("data:", StringComparison.Ordinal))
+                    .Select(l => l.Substring("data:".Length).TrimStart()));
+
+            events.Add((name, data));
+        }
+
+        return events;
     }
 
     private async Task LoginAsync(

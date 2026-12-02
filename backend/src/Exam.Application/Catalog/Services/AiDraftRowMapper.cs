@@ -12,6 +12,27 @@ namespace Exam.Application.Catalog.Services;
 /// </summary>
 public static class AiDraftRowMapper
 {
+    /// <summary>
+    /// 草稿 → **结构化**的选项与评分步骤。
+    /// <para>
+    /// 这两样**不能**走竖线分隔的文本：模型的步骤提示里常有管道
+    /// （<c>ps -ef | grep java | head -n 5</c>）与换行，
+    /// 拼成文本再解析就错位了——「分值」读到的是提示里的一段，
+    /// 整批题被判「步骤格式不正确」（2026-12-02 公测机实测）。
+    /// </para>
+    /// </summary>
+    public static StructuredQuestionParts ToParts(AiQuestionDraft draft)
+    {
+        var type = QuestionTypes.FromName(draft.Type) ?? QuestionTypes.FromStorage(draft.Type)
+            ?? QuestionType.Single;
+
+        var options = type == QuestionType.Judge
+            ? new[] { "A. 正确", "B. 错误" }
+            : NormalizeOptionList(draft.Options);
+
+        return new StructuredQuestionParts(options, draft.Steps);
+    }
+
     /// <summary>草稿 → 导入行（字段名与文件导入一致）。</summary>
     public static IReadOnlyDictionary<string, string?> ToRow(AiQuestionDraft draft)
     {
@@ -48,7 +69,11 @@ public static class AiDraftRowMapper
     /// 选项统一成「A. 甲|B. 乙」。
     /// <para>模型有时带键（A. 甲），有时只给正文（甲）；只给正文的按顺序补键。</para>
     /// </summary>
-    private static string NormalizeOptions(IReadOnlyList<string> options)
+    private static string NormalizeOptions(IReadOnlyList<string> options) =>
+        string.Join("|", NormalizeOptionList(options));
+
+    /// <summary>选项统一成「A. 甲」这样的列表。</summary>
+    private static IReadOnlyList<string> NormalizeOptionList(IReadOnlyList<string> options)
     {
         var parts = new List<string>();
         var index = 0;
@@ -73,7 +98,7 @@ public static class AiDraftRowMapper
             index++;
         }
 
-        return string.Join("|", parts);
+        return parts;
     }
 
     private static bool HasKey(string text)
