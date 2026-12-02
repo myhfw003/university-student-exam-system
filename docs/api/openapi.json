@@ -5842,6 +5842,13 @@
             }
           },
           {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "tagIds",
             "in": "query",
             "schema": {
@@ -6011,6 +6018,48 @@
           }
         },
         "x-required-permission": "question:write"
+      }
+    },
+    "/api/v1/questions/statistics": {
+      "get": {
+        "tags": [
+          "Questions"
+        ],
+        "summary": "题目池统计（按状态与题型拆分）。",
+        "description": "不带 bankId 就是全部题目；带上就是该题库里的题。\n与题目列表同一套范围口径，工作台上的数字与列表永远对得上。",
+        "parameters": [
+          {
+            "name": "bankId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionPoolStatistics"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionPoolStatistics"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionPoolStatistics"
+                }
+              }
+            }
+          }
+        },
+        "x-required-permission": "question:read"
       }
     },
     "/api/v1/questions/filters": {
@@ -13057,7 +13106,7 @@
             "nullable": true
           },
           "statistics": {
-            "$ref": "#/components/schemas/QuestionBankStatistics"
+            "$ref": "#/components/schemas/QuestionPoolStatistics"
           }
         },
         "additionalProperties": false
@@ -13072,44 +13121,6 @@
               "format": "int64"
             },
             "nullable": true
-          }
-        },
-        "additionalProperties": false
-      },
-      "QuestionBankStatistics": {
-        "type": "object",
-        "properties": {
-          "total": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "draft": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "published": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "disabled": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "objectiveCount": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "objectiveScore": {
-            "type": "number",
-            "format": "double"
-          },
-          "subjectiveCount": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "subjectiveScore": {
-            "type": "number",
-            "format": "double"
           }
         },
         "additionalProperties": false
@@ -13306,6 +13317,44 @@
           },
           "isCorrect": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuestionPoolStatistics": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "draft": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "published": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "disabled": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "objectiveCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "objectiveScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "subjectiveCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "subjectiveScore": {
+            "type": "number",
+            "format": "double"
           }
         },
         "additionalProperties": false
